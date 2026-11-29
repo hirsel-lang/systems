@@ -1,0 +1,122 @@
+// The compute ABI carries arbitrary-length state as SEM-10 bytes.
+fn pack(w: world.World) -> Bytes {
+    let mut b: Bytes = list.new()
+    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[world.World]), w, mut b))
+    take b
+}
+
+fn unpack(state: Bytes) -> world.World {
+    result.unwrap(std.codec.decode(std.codec.of(), state))
+}
+
+pub fn init_world(seed: u32) -> Bytes {
+    pack(world.init_world(seed))
+}
+
+pub fn submit_transfer(state: Bytes, request_id: u64, shard: u32, debit: u32, credit: u32,
+    amount: i64) -> Bytes {
+    pack(world.submit_transfer(unpack(state), request_id, shard, debit, credit, amount))
+}
+
+pub fn drop_reply_and_retry(state: Bytes, request_id: u64, shard: u32, debit: u32, credit: u32,
+    amount: i64) -> Bytes {
+    pack(world.drop_reply_and_retry(unpack(state), request_id, shard, debit, credit, amount))
+}
+
+pub fn move_shard(state: Bytes, shard: u32, target_host: u32) -> Bytes {
+    pack(world.move_shard(unpack(state), shard, target_host))
+}
+
+pub fn send_stale_write(state: Bytes, shard: u32, old_host: u32, old_epoch: u64, amount: i64) ->
+    Bytes {
+    pack(world.send_stale_write(unpack(state), shard, old_host, old_epoch, amount))
+}
+
+pub fn kill_host(state: Bytes, host: u32) -> Bytes {
+    pack(world.kill_host(unpack(state), host))
+}
+
+pub fn spill_cold_tier(state: Bytes, shard: u32) -> Bytes {
+    pack(world.spill_cold_tier(unpack(state), shard))
+}
+
+pub fn burst_transfers(state: Bytes, count: u32) -> Bytes {
+    pack(world.burst_transfers(unpack(state), count))
+}
+
+pub fn step_tick(state: Bytes) -> Bytes {
+    pack(world.step_tick(unpack(state)))
+}
+
+pub fn conservation(state: Bytes) -> bool {
+    world.conservation(unpack(state))
+}
+
+pub type Overview: codec {
+    tick: u64,
+    host_a: bool,
+    host_b: bool,
+    host_c: bool,
+    merchants: u32,
+    packets: u32,
+}
+
+pub type MerchantView: codec {
+    host: u32,
+    epoch: u64,
+    active: bool,
+    posted: u64,
+    cash: i64,
+    clearing: i64,
+    reserve: i64,
+    pending: u64,
+    memory: u64,
+    nvme: u64,
+    remote: u64,
+}
+
+pub type LastReply: codec = NoReply | Reply(ledger.Receipt)
+
+pub fn overview(state: Bytes) -> Overview {
+    let w = unpack(state)
+    Overview(tick: w.tick, host_a: w.hosts[0].online, host_b: w.hosts[1].online,
+        host_c: w.hosts[2].online, merchants: int.narrow(list.len(w.merchants)),
+        packets: int.narrow(list.len(w.packets)))
+}
+
+pub fn merchant(state: Bytes, shard: u32) -> MerchantView {
+    let w = unpack(state)
+    let m = w.merchants[int.widen(shard)]
+    let mut memory = 0u64
+    let mut nvme = 0u64
+    let mut remote = 0u64
+    for segment in m.segments {
+        match segment.tier {
+            Memory => {
+                memory += 1
+            },
+            LocalNvme => {
+                nvme += 1
+            },
+            RemoteObject => {
+                remote += 1
+            },
+        }
+    }
+    MerchantView(host: m.host, epoch: m.epoch, active: m.active, posted: m.book.posted,
+        cash: m.book.balances[0], clearing: m.book.balances[1], reserve: m.book.balances[2],
+        pending: list.len(m.pending), memory: memory, nvme: nvme, remote: remote)
+}
+
+pub fn packet_at(state: Bytes, index: u32) -> world.Packet {
+    let w = unpack(state)
+    clone(w.packets[int.widen(index)])
+}
+
+pub fn last_reply(state: Bytes) -> LastReply {
+    let w = unpack(state)
+    match w.reply {
+        Some(r) => Reply(clone(r)),
+        None => NoReply,
+    }
+}

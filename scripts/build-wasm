@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+entries=()
+for action in init_world submit_transfer drop_reply_and_retry move_shard send_stale_write kill_host \
+    spill_cold_tier burst_transfers step_tick conservation overview merchant packet_at last_reply; do
+    entries+=(--entry "hirsel.ai/payment_ledger_core@1/browser/$action")
+done
+args=(packages/payment-ledger-core --target wasm32-unknown-unknown "${entries[@]}")
+"${HIRSEL:-hirsel}" build "${args[@]}" "$@" -o build/ledger.wasm
+"${HIRSEL:-hirsel}" sdk ts "${args[@]}" "$@" -o build/ledger
+cmp build/ledger.wasm build/ledger/compute.wasm

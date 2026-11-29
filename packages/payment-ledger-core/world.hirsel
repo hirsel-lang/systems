@@ -1,0 +1,310 @@
+pub type Host: codec {
+    name: String,
+    online: bool
+}
+
+pub type Tier: codec = Memory | LocalNvme | RemoteObject
+
+pub type Segment: codec {
+    tier: Tier,
+    rows: List[ledger.Receipt]
+}
+
+pub type Merchant: codec {
+    host: u32,
+    epoch: u64,
+    active: bool,
+    last_use: u64,
+    book: ledger.Book,
+    pending: List[ledger.Receipt],
+    segments: List[Segment],
+    declined: List[ledger.Receipt],
+}
+
+pub type Event: codec = Woke | Submitted | Booked | BusinessRefusal(ledger.Refusal) | Replayed
+    | ReplyLost | Moved | Fenced | HostDown | NoRoute | Flushed(u64) | Spilled(Tier) | Slept
+
+pub type Packet: codec {
+    event: Event,
+    shard: u32,
+    source: u32,
+    target: u32,
+    born: u64
+}
+
+pub type World: codec {
+    hosts: List[Host],
+    merchants: List[Merchant],
+    packets: List[Packet],
+    tick: u64,
+    next_request: u64,
+    reply: Option[ledger.Receipt],
+}
+
+const CLIENT: u32 = 3
+
+pub fn init_world(seed: u32) -> World {
+    let mut hosts: List[Host] = list.new()
+    for name in["host-a", "host-b", "host-c"] {
+        list.push(mut hosts, Host(name: string.from(name), online: true))
+    }
+    let mut merchants: List[Merchant] = list.new()
+    for id in 0u32 .. 6u32 {
+        list.push(mut merchants, Merchant(host: (id + seed % 3) % 3, epoch: 1, active: id < 2,
+            last_use: 0, book: ledger.opening(), pending: list.new(), segments: list.new(),
+            declined: list.new()))
+    }
+    World(hosts: take hosts, merchants: take merchants, packets: list.new(), tick: 0,
+        next_request: 1, reply: None)
+}
+
+fn packet(mut w: World, event: Event, shard: u32, source: u32, target: u32) {
+    list.push(mut w.packets, Packet(event: clone(event), shard: shard, source: source,
+        target: target, born: w.tick))
+}
+
+fn receipt(rows: List[ledger.Receipt], id: u64) -> Option[ledger.Receipt] {
+    for r in rows {
+        if r.request.request_id == id {
+            return Some(clone(r))
+        }
+    }
+    None
+}
+
+fn lookup(m: Merchant, id: u64) -> Option[ledger.Receipt] {
+    if let Some(take r) = receipt(m.pending, id) {
+        return Some(take r)
+    }
+    if let Some(take r) = receipt(m.declined, id) {
+        return Some(take r)
+    }
+    for segment in m.segments {
+        if let Some(take r) = receipt(segment.rows, id) {
+            return Some(take r)
+        }
+    }
+    None
+}
+
+fn flush(mut w: World, shard: u32) {
+    let i: u64 = int.widen(shard)
+    let count = list.len(w.merchants[i].pending)
+    if count == 0 {
+        return
+    }
+    let rows = replace(mut w.merchants[i].pending, list.new())
+    list.push(mut w.merchants[i].segments, Segment(tier: Memory, rows: take rows))
+    let h = w.merchants[i].host
+    packet(mut w, Flushed(count), shard, h, h)
+}
+
+fn write(mut w: World, shard: u32, host: u32, epoch: u64, req: ledger.Request) {
+    w.reply = None
+    let i: u64 = int.widen(shard)
+    if i >= list.len(w.merchants) {
+        packet(mut w, NoRoute, shard, CLIENT, host)
+        return
+    }
+    let owner = w.merchants[i].host
+    if host != owner || epoch != w.merchants[i].epoch {
+        packet(mut w, Fenced, shard, host, owner)
+        return
+    }
+    if !w.hosts[int.widen(owner)].online {
+        packet(mut w, NoRoute, shard, CLIENT, owner)
+        return
+    }
+    if !w.merchants[i].active {
+        w.merchants[i].active = true
+        packet(mut w, Woke, shard, CLIENT, owner)
+    }
+    w.merchants[i].last_use = w.tick
+    packet(mut w, Submitted, shard, CLIENT, owner)
+    let previous = lookup(w.merchants[i], req.request_id)
+    match ledger.decide(mut w.merchants[i].book, req, previous) {
+        New(take r) => {
+            match r.outcome {
+                Posted(_) => {
+                    list.push(mut w.merchants[i].pending, clone(r))
+                    packet(mut w, Booked, shard, owner, CLIENT)
+                },
+                Declined(why) => {
+                    list.push(mut w.merchants[i].declined, clone(r))
+                    packet(mut w, BusinessRefusal(clone(why)), shard, owner, CLIENT)
+                },
+            }
+            w.reply = Some(take r)
+        },
+        Cached(take r) => {
+            packet(mut w, Replayed, shard, owner, CLIENT)
+            w.reply = Some(take r)
+        },
+        Conflict(why) => packet(mut w, BusinessRefusal(clone(why)), shard, owner, CLIENT),
+    }
+}
+
+fn submit(mut w: World, shard: u32, req: ledger.Request) {
+    let i: u64 = int.widen(shard)
+    if i >= list.len(w.merchants) {
+        w.reply = None
+        packet(mut w, NoRoute, shard, CLIENT, CLIENT)
+        return
+    }
+    let host = w.merchants[i].host
+    let epoch = w.merchants[i].epoch
+    write(mut w, shard, host, epoch, req)
+}
+
+pub fn submit_transfer(take state: World, request_id: u64, shard: u32, debit: u32, credit: u32,
+    amount: i64) -> World {
+    let mut w = take state
+    submit(mut w, shard, ledger.Request(request_id: request_id, debit: debit, credit: credit,
+        amount: amount))
+    take w
+}
+
+pub fn drop_reply_and_retry(take state: World, request_id: u64, shard: u32, debit: u32, credit: u32,
+    amount: i64) -> World {
+    let mut w = take state
+    let req = ledger.Request(request_id: request_id, debit: debit, credit: credit, amount: amount)
+    submit(mut w, shard, req)
+    if let Some(_) = w.reply {
+        flush(mut w, shard)
+        let owner = w.merchants[int.widen(shard)].host
+        w.reply = None
+        packet(mut w, ReplyLost, shard, owner, CLIENT)
+        submit(mut w, shard, req)
+    }
+    take w
+}
+
+fn relocate(mut w: World, shard: u32, target: u32) {
+    let i: u64 = int.widen(shard)
+    let old = w.merchants[i].host
+    if old == target {
+        return
+    }
+    flush(mut w, shard)
+    w.merchants[i].epoch += 1
+    w.merchants[i].host = target
+    packet(mut w, Moved, shard, old, target)
+}
+
+pub fn move_shard(take state: World, shard: u32, target_host: u32) -> World {
+    let mut w = take state
+    if (int.widen(shard) : u64) < list.len(w.merchants) && (int.widen(target_host) : u64) <
+        list.len(w.hosts) && w.hosts[int.widen(target_host)].online {
+        relocate(mut w, shard, target_host)
+    } else {
+        packet(mut w, NoRoute, shard, CLIENT, target_host)
+    }
+    take w
+}
+
+fn unused(mut w: World, shard: u32) -> u64 {
+    let i: u64 = int.widen(shard)
+    while let Some(_) = lookup(w.merchants[i], w.next_request) {
+        w.next_request += 1
+    }
+    let id = w.next_request
+    w.next_request += 1
+    id
+}
+
+pub fn send_stale_write(take state: World, shard: u32, old_host: u32, old_epoch: u64,
+    amount: i64) -> World {
+    let mut w = take state
+    let id = if (int.widen(shard) : u64) < list.len(w.merchants) {
+        unused(mut w, shard)
+    } else {
+        0u64
+    }
+    write(mut w, shard, old_host, old_epoch, ledger.Request(request_id: id, debit: 0, credit: 1,
+        amount: amount))
+    take w
+}
+
+pub fn kill_host(take state: World, host: u32) -> World {
+    let mut w = take state
+    if (int.widen(host) : u64) >= list.len(w.hosts) || !w.hosts[int.widen(host)].online {
+        return take w
+    }
+    w.hosts[int.widen(host)].online = false
+    packet(mut w, HostDown, 0, host, host)
+    for i in 0u64 .. list.len(w.merchants) {
+        if w.merchants[i].host != host {
+            continue
+        }
+        for offset in 1u32 .. 3u32 {
+            let target = (host + offset) % 3
+            if w.hosts[int.widen(target)].online {
+                relocate(mut w, int.narrow(i), target)
+                break
+            }
+        }
+    }
+    take w
+}
+
+pub fn spill_cold_tier(take state: World, shard: u32) -> World {
+    let mut w = take state
+    let i: u64 = int.widen(shard)
+    if i >= list.len(w.merchants) {
+        packet(mut w, NoRoute, shard, CLIENT, CLIENT)
+        return take w
+    }
+    flush(mut w, shard)
+    let owner = w.merchants[i].host
+    for j in 0u64 .. list.len(w.merchants[i].segments) {
+        let tier: Tier = match w.merchants[i].segments[j].tier {
+            Memory => LocalNvme,
+            LocalNvme => RemoteObject,
+            RemoteObject => continue,
+        }
+        w.merchants[i].segments[j].tier = clone(tier)
+        packet(mut w, Spilled(take tier), shard, owner, owner)
+    }
+    take w
+}
+
+pub fn burst_transfers(take state: World, count: u32) -> World {
+    let mut w = take state
+    for n in 0u32 .. count {
+        let shard = n % 6
+        let id = unused(mut w, shard)
+        let debit = (n / 6) % 2
+        submit(mut w, shard, ledger.Request(request_id: id, debit: debit, credit: 1 - debit,
+            amount: 1))
+    }
+    take w
+}
+
+pub fn step_tick(take state: World) -> World {
+    let mut w = take state
+    w.tick += 1
+    let old = replace(mut w.packets, list.new())
+    for p in take old {
+        if w.tick - p.born < 3 {
+            list.push(mut w.packets, take p)
+        }
+    }
+    for i in 0u64 .. list.len(w.merchants) {
+        flush(mut w, int.narrow(i))
+        if w.merchants[i].active && w.tick - w.merchants[i].last_use >= 3 {
+            w.merchants[i].active = false
+            let owner = w.merchants[i].host
+            packet(mut w, Slept, int.narrow(i), owner, owner)
+        }
+    }
+    take w
+}
+
+pub fn conservation(state: World) -> bool {
+    for m in state.merchants {
+        if !ledger.conserved(m.book) {
+            return false
+        }
+    }
+    list.len(state.merchants) == 6
+}

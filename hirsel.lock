@@ -1,0 +1,29 @@
+# hirsel.lock: written by hirsel; do not edit.
+version = 2
+
+[[package]]
+id = "hirsel.ai/payment_ledger_core@1"
+version = "1.0.0"
+source = "member:packages/payment-ledger-core"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/payment_ledger_place@1"
+version = "1.0.0"
+source = "member:packages/payment-ledger-place"
+edges = ["hirsel.ai/payment_ledger_core@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "runner@1"
+source = "toolchain"
+edges = ["std@1", "store@1"]
+
+[[package]]
+id = "std@1"
+source = "toolchain"
+edges = []
+
+[[package]]
+id = "store@1"
+source = "toolchain"
+edges = ["std@1"]

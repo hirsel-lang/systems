@@ -1,0 +1,6 @@
+hirsel.laws 1
+hirsel.ai/payment_ledger_core@1/world/cold_receipts_survive_packing src=54374560de7bcb15 sig=7f5c79a07d6baa97 run=c2c0c6612d4cbb79 bug=- oracle=- rows=pending
+hirsel.ai/payment_ledger_core@1/world/epoch_survives_round_trip src=3eb67b49fb2ce35c sig=8d3f5cf7e3fe17d6 run=c2c0c6612d4cbb79 bug=- oracle=- rows=pending
+hirsel.ai/payment_ledger_core@1/world/failover_preserves_every_posting src=c3be0b78364dba89 sig=3d724828a320eafe run=c2c0c6612d4cbb79 bug=- oracle=- rows=pending
+hirsel.ai/payment_ledger_core@1/world/retry_fixes_the_first_outcome src=624730efeb154a9d sig=7a6c8699d3a42463 run=c2c0c6612d4cbb79 bug=- oracle=- rows=pending
+hirsel.ai/payment_ledger_core@1/world/transfer_conserves_minor_units src=a0467bb39a990e81 sig=2273c762ed3877d1 run=c2c0c6612d4cbb79 bug=- oracle=- rows=pending

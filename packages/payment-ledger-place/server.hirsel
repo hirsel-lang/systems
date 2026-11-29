@@ -1,0 +1,23 @@
+const PLACE_BYTES: u64 = 16777216
+
+fn config(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks,
+    take selection: runner.Selection, port: u16) -> runner.PlaceConfig[(), Tables, ()] {
+    runner.PlaceConfig(backing: Disk(directory), sizes: store.default_settings(),
+        selection: take selection, place: code.describe(register), n_place: PLACE_BYTES,
+        on_migrate: None, schema: code.describe(schema), session: runner.wire_defaults(65536u64),
+        max_sessions: 8, proxies: list.new(), publisher_bytes: Some(8388608u64), listen: Tcp(Addr(
+        ip: V4(0x7f000001u32), port: port)), net: net, tasks: tasks, clock: clock, random: random,
+        stop: runner.Stop(lag_ms: 0, grace_ms: 1000), wire: Some(runner.ingress.binding()),
+        grants: Some(runner.ingress.bind_grants()), triggers: None, idle: None)
+}
+
+pub fn main(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, args: Args,
+    process: Process, errors: Stderr) -> Result[(), Exit] waits {
+    runner.main(args, process, errors, tasks, clock, code.describe(register), code.describe(schema),
+        scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+        let selection = runner.launch_selection(args) ?=> Usage
+        let place = config(directory, net, clock, random, tasks, take selection, 17700)
+        Ok(runner.operate_report(take place, take stop, result.unwrap(runner.status_root()), None,
+            errors) ?=> Start)
+    })
+}

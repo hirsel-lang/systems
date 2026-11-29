@@ -1,0 +1,72 @@
+pub const INITIAL_TOTAL: i64 = 15000
+
+pub type Request: codec + key + send {
+    request_id: u64,
+    debit: u32,
+    credit: u32,
+    amount: i64,
+}
+
+pub type Book: codec + send {
+    balances: List[i64],
+    posted: u64,
+}
+
+pub type Refusal: codec + key + send = InvalidAmount | UnknownAccount | SelfTransfer
+    | InsufficientFunds | ConflictingPayload
+
+pub type Outcome: codec + key + send = Posted(u64) | Declined(Refusal)
+
+pub type Receipt: codec + key + send {
+    request: Request,
+    outcome: Outcome,
+}
+
+pub type Decision = New(Receipt) | Cached(Receipt) | Conflict(Refusal)
+
+pub fn opening() -> Book {
+    let mut balances: List[i64] = list.new()
+    list.push(mut balances, 10000i64)
+    list.push(mut balances, 5000i64)
+    list.push(mut balances, 0i64)
+    Book(balances: take balances, posted: 0)
+}
+
+pub fn conserved(book: Book) -> bool {
+    let mut total = 0i64
+    for balance in book.balances {
+        if balance < 0 || balance > INITIAL_TOTAL {
+            return false
+        }
+        total += balance
+    }
+    list.len(book.balances) == 3 && total == INITIAL_TOTAL
+}
+
+// A receipt fixes the outcome of the first request, including a business refusal.
+pub fn decide(mut book: Book, request: Request, previous: Option[Receipt]) -> Decision {
+    if let Some(old) = previous {
+        if old.request == request {
+            return Cached(clone(old))
+        }
+        return Conflict(ConflictingPayload)
+    }
+    let debit: u64 = int.widen(request.debit)
+    let credit: u64 = int.widen(request.credit)
+    let outcome: Outcome = if request.amount <= 0 {
+        Declined(InvalidAmount)
+    } else if debit >= list.len(book.balances) || credit >= list.len(book.balances) {
+        Declined(UnknownAccount)
+    } else if debit == credit {
+        Declined(SelfTransfer)
+    } else if request.amount > book.balances[debit] {
+        Declined(InsufficientFunds)
+    } else {
+        book.balances[debit] -= request.amount
+        book.balances[credit] += request.amount
+        let ordinal = book.posted
+        book.posted += 1
+        Posted(ordinal)
+    }
+    New(Receipt(request: clone(request), outcome: take outcome))
+}

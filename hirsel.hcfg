@@ -1,0 +1,1 @@
+pkg_v1.Workspace(members: ["packages/payment-ledger-core", "packages/payment-ledger-place"])

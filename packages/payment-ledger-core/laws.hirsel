@@ -1,0 +1,107 @@
+@test
+fn transfer_conserves_minor_units() -> Result[(), ()] {
+    let w = submit_transfer(init_world(0), 10, 2, 0, 2, 9999)
+    let book = w.merchants[2].book
+    if !conservation(w) || book.balances[0] != 1 || book.balances[2] != 9999 || book.posted != 1 {
+        fail("posting did not debit and credit the requested accounts")
+    }
+    Ok(())
+}
+
+@test
+fn retry_fixes_the_first_outcome() -> Result[(), ()] {
+    let w = drop_reply_and_retry(init_world(1), 42, 1, 0, 1, 250)
+    if let Some(r) = w.reply {
+        if r.outcome != Posted(0) || w.merchants[1].book.balances[0] != 9750 ||
+            w.merchants[1].book.posted != 1 {
+            fail("lost reply charged twice")
+        }
+    } else {
+        fail("retry returned no receipt")
+    }
+    let w2 = submit_transfer(take w, 42, 1, 0, 1, 251)
+    if let BusinessRefusal(ConflictingPayload) = w2.packets[list.len(w2.packets) -
+        1].event {} else {
+        fail("accepted a conflicting reuse of the request id")
+    }
+    let w3 = submit_transfer(take w2, 43, 1, 2, 0, 1)
+    let w4 = submit_transfer(take w3, 44, 1, 0, 2, 20)
+    let w5 = submit_transfer(take w4, 43, 1, 2, 0, 1)
+    if let Some(r) = w5.reply {
+        if r.outcome != Declined(InsufficientFunds) {
+            fail("a refusal changed after a deposit")
+        }
+    } else {
+        fail("missing refusal receipt")
+    }
+    let w6 = submit_transfer(take w5, 45, 1, 0, 0, 1)
+    if option.unwrap(w6.reply).outcome != Declined(SelfTransfer) {
+        fail("self transfer")
+    }
+    let w7 = submit_transfer(take w6, 46, 1, 0, 1, -1)
+    if option.unwrap(w7.reply).outcome != Declined(InvalidAmount) {
+        fail("negative posting")
+    }
+    Ok(())
+}
+
+@test
+fn epoch_survives_round_trip() -> Result[(), ()] {
+    let moved = move_shard(init_world(0), 0, 1)
+    let back = move_shard(take moved, 0, 0)
+    let stale = send_stale_write(take back, 0, 0, 1, 5)
+    if let Fenced = stale.packets[list.len(stale.packets) - 1].event {} else {
+        fail("returning to the original host revived its first writer")
+    }
+    if stale.merchants[0].epoch != 3 || stale.merchants[0].book.posted != 0 {
+        fail("stale debit")
+    }
+    let current = send_stale_write(take stale, 0, 0, 3, 5)
+    if current.merchants[0].book.posted != 1 {
+        fail("current epoch failed the same write")
+    }
+    Ok(())
+}
+
+@test
+fn failover_preserves_every_posting() -> Result[(), ()] {
+    let burst = burst_transfers(init_world(0), 18)
+    let moved = kill_host(take burst, 0)
+    for i in 0u64 .. 6u64 {
+        let m = moved.merchants[i]
+        if m.host == 0 || m.book.posted != 3 || m.book.balances[0] != 9999 {
+            fail("failover lost a committed transfer")
+        }
+        if i % 3 == 0 && (m.epoch != 2 || list.len(m.segments) != 1 || list.len(
+            m.segments[0].rows) != 3) {
+            fail("failover lost a batch")
+        }
+    }
+    if !conservation(moved) {
+        fail("failover changed the issued total")
+    }
+    Ok(())
+}
+
+@test
+fn cold_receipts_survive_packing() -> Result[(), ()] {
+    let burst = burst_transfers(init_world(2), 12)
+    let warm = step_tick(take burst)
+    let local = spill_cold_tier(take warm, 4)
+    if let LocalNvme = local.merchants[4].segments[0].tier {} else {
+        fail("local tier")
+    }
+    let remote = spill_cold_tier(step_tick(step_tick(take local)), 4)
+    if let RemoteObject = remote.merchants[4].segments[0].tier {} else {
+        fail("remote tier")
+    }
+    if remote.merchants[4].active {
+        fail("idle merchant did not pack")
+    }
+    let retried = submit_transfer(take remote, 5, 4, 0, 1, 1)
+    if !retried.merchants[4].active || retried.merchants[4].book.posted != 2 || option.unwrap(
+        retried.reply).outcome != Posted(0) || !conservation(retried) {
+        fail("wake did not recover the cold receipt")
+    }
+    Ok(())
+}

@@ -1,0 +1,8 @@
+pkg_v1.Package(
+    name: "hirsel.ai/payment_ledger_core",
+    version: "1.0.0",
+    charge: ChargeV1,
+    sources: [("ledger.hirsel", "ledger"), ("world.hirsel", "world"), ("browser.hirsel", "browser")],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(sources: [("laws.hirsel", "world")], grants: [], runs: [])),
+)

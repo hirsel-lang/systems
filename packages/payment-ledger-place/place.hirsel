@@ -1,0 +1,78 @@
+type Request = coreledger.ledger.Request
+
+type Receipt = coreledger.ledger.Receipt
+
+type Statement: codec + send {
+    book: coreledger.ledger.Book,
+    recent: List[Receipt],
+}
+
+type Tables: shareable + send {
+    statement: store.Table[u32, Statement],
+    receipts: store.Table[u64, Receipt],
+    journal: store.SeqTable[Receipt],
+}
+
+fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
+    let statements = store.declare_table(mut d, "statement", std.codec.key_u32(),
+        (std.codec.of() : std.codec.Codec[Statement]))?
+    let receipts = store.declare_table(mut d, "receipts", std.codec.key_u64(),
+        (std.codec.of() : std.codec.Codec[Receipt]))?
+    let journal = store.declare_seq_table(mut d, "journal", (std.codec.of() : std.codec.Codec[
+        Receipt]))?
+    Ok(Tables(statement: store.finish(mut d, take statements)?, receipts: store.finish(mut d,
+        take receipts)?, journal: store.finish_seq(mut d, take journal)?))
+}
+
+fn opening() -> Statement {
+    Statement(book: coreledger.ledger.opening(), recent: list.new())
+}
+
+fn open_book(mut tx: store.Tx, h: Tables, _boot_ns: u64) -> Result[(), store.Error] {
+    if let None = store.fetch(tx, h.statement, 0u32)? {
+        store.put(mut tx, h.statement, 0u32, opening())?
+    }
+    Ok(())
+}
+
+fn transfer(mut tx: store.Tx, h: Tables, _caller: runner.Caller, take req: Request) -> Result[
+    Receipt, coreledger.ledger.Refusal] {
+    let previous = result.unwrap(store.fetch(tx, h.receipts, req.request_id))
+    let mut row_state = option.unwrap(result.unwrap(store.fetch(tx, h.statement, 0u32)))
+    match coreledger.ledger.decide(mut row_state.book, req, previous) {
+        Cached(take r) => Ok(take r),
+        Conflict(why) => Error(clone(why)),
+        New(take r) => {
+            if let Posted(ordinal) = r.outcome {
+                let id = result.unwrap(store.put_next(mut tx, h.journal, r))
+                if id != ordinal {
+                    fail("book and journal disagree on the next posting")
+                }
+                if list.len(row_state.recent) == 8 {
+                    let _ = list.remove(mut row_state.recent, 0)
+                }
+                list.push(mut row_state.recent, clone(r))
+                result.unwrap(store.put(mut tx, h.statement, 0u32, row_state))
+            }
+            result.unwrap(store.put(mut tx, h.receipts, req.request_id, r))
+            Ok(take r)
+        },
+    }
+}
+
+fn statement_slot(h: Tables) -> store.Table[u32, Statement] {
+    clone(h.statement)
+}
+
+fn statement(_tx: store.Tx, h: Tables, take _input: ()) -> Result[runner.Answer[()], Capacity] {
+    runner.table_answer("statement", h.statement, Unbounded, Unbounded)
+}
+
+fn register(mut entries: runner.Registry[(), Tables]) -> Result[(), runner.RegisterError] {
+    runner.takeover(mut entries, code.describe(open_book))?
+    runner.transact_recovered(mut entries, code.describe(transfer), 1048576u64,
+        runner.DEFAULT_STEPS)?
+    let slots = runner.table_slot("statement", code.describe(statement_slot))?
+    runner.query(mut entries, code.describe(statement), take slots, 1048576u64,
+        runner.DEFAULT_STEPS)
+}
