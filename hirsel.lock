@@ -2,16 +2,46 @@
 version = 2
 
 [[package]]
+id = "coordination@1"
+source = "toolchain"
+edges = ["effect@1", "inbox@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "effect@1"
+source = "toolchain"
+edges = ["runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "fleet_kernel@1"
+source = "toolchain"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/payment_ledger_core@1"
 version = "1.0.0"
 source = "member:packages/payment-ledger-core"
-edges = ["std@1"]
+edges = ["fleet_kernel@1", "reservation@1", "std@1"]
 
 [[package]]
 id = "hirsel.ai/payment_ledger_place@1"
 version = "1.0.0"
 source = "member:packages/payment-ledger-place"
-edges = ["hirsel.ai/payment_ledger_core@1", "runner@1", "std@1", "store@1"]
+edges = ["coordination@1", "effect@1", "hirsel.ai/payment_ledger_core@1", "inbox@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "inbox@1"
+source = "toolchain"
+edges = ["effect@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "jwtbind@1"
+source = "toolchain"
+edges = ["runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "reservation@1"
+source = "toolchain"
+edges = ["std@1"]
 
 [[package]]
 id = "runner@1"

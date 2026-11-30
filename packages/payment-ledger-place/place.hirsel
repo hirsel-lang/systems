@@ -8,6 +8,7 @@ type Tables: shareable + send {
     book: store.Cell[Book],
     receipts: store.Table[u64, Receipt],
     journal: store.SeqTable[Receipt],
+    market: Option[Participant],
 }
 
 fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
@@ -17,7 +18,7 @@ fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let journal = store.declare_seq_table(mut d, "journal", (std.codec.of() : std.codec.Codec[
         Receipt]))?
     Ok(Tables(book: take book, receipts: store.finish(mut d, take receipts)?,
-        journal: store.finish_seq(mut d, take journal)?))
+        journal: store.finish_seq(mut d, take journal)?, market: None))
 }
 
 fn open_book(mut tx: store.Tx, h: Tables, _boot_ns: u64) -> Result[(), store.Error] {
@@ -31,7 +32,14 @@ fn transfer(mut tx: store.Tx, h: Tables, _caller: runner.Caller, take req: Reque
     Receipt, coreledger.ledger.Refusal] {
     let previous = result.unwrap(store.fetch(tx, h.receipts, req.request_id))
     let mut book = option.unwrap(result.unwrap(store.cell_fetch(tx, h.book)))
-    match coreledger.ledger.decide(mut book, req, previous) {
+    let reserved = match h.market {
+        Some(m) if req.credit < 3 => {
+            let a = result.unwrap(read_account(tx, h, m, req.credit))
+            a.pending_debits + a.pending_credits
+        },
+        _ => 0u64
+    }
+    match coreledger.ledger.decide_with_holds(mut book, req, previous, reserved) {
         Cached(take r) => Ok(take r),
         Conflict(why) => Error(clone(why)),
         New(take r) => {

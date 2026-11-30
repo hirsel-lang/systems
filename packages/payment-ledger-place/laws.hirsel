@@ -159,3 +159,39 @@ fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, 
     result.unwrap(std.dir.remove_all(parent, name))
     Ok(())
 }
+
+/// bug: a derived Store opens the wrong merchant or advances a projection without its source position.
+/// oracle: six separately opened disk Stores, their direct cut versions and their opening balances.
+@test
+fn six_merchant_follower_cuts(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(),
+    ()] waits {
+    let mut name = string.with_capacity(48)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    result.unwrap(std.dir.create_dir(dir, "reconciliation"))
+    for i in 0u32 .. 6u32 {
+        let merchant = result.unwrap(string.from_utf8(coreledger.split.participant(i)))
+        result.unwrap(std.dir.create_dir(dir, merchant))
+        let disk = result.unwrap(host.open_dir(dir, merchant))
+        let mut db = result.unwrap(store.open(tasks, disk, clock, random, market_opening()))
+        let h = result.unwrap(store.bind_declaration(mut db, Migrate, code.callable(member_schema(
+            i))))
+        let edit = result.unwrap(store.run(mut db, None, h, fn(mut tx, handles) -> Result[(),
+            store.Error] {
+            open_book(mut tx, handles, 0)
+        }))
+        let Committed(done) = edit else {
+            fail("merchant genesis")
+        }
+        result.unwrap(store.durable(mut db, done.ticket))
+        result.unwrap(store.close(take db))
+    }
+    let checked = match audit_merchants(dir, clock, random, tasks) {
+        Ok(n) => n,
+        Error(take problem) => fail(runner.start_text(Open(Store(take problem))))
+    }
+    if checked != 0 {
+        fail("unexpected opening posting")
+    }
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}

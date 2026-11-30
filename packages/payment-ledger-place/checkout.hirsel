@@ -1,0 +1,209 @@
+type CheckoutTables: shareable + send {
+    triggers: runner.triggers.Tables,
+    steps: runner.steps.Tables,
+    workers: coordination.delivery.Tables,
+    orders: coordination.reservation.Orders
+}
+
+fn checkout_schema(mut d: store.Declare) -> Result[CheckoutTables, store.Error] {
+    let t = runner.triggers.declare_tables(mut d)?
+    let s = runner.steps.declare_tables(mut d, clone(t))?
+    let w = coordination.delivery.declare_tables(mut d, t, s)?
+    Ok(CheckoutTables(triggers: take t, steps: take s, workers: take w,
+        orders: coordination.reservation.declare_orders(mut d)?))
+}
+
+type MarketRoutes: send {
+    clock: Clock,
+    net: Net,
+    tasks: Tasks,
+    buyer: runner.Caller,
+    tokens: List[Secret]
+}
+
+type CheckoutGrant: send = Buyer(runner.Caller) | Delivery(runner.TriggerContext, MarketRoutes)
+
+fn worker_targets() -> coordination.delivery.Targets {
+    result.unwrap(coordination.delivery.targets(code.describe(deliver), code.describe(supervise)))
+}
+
+fn worker_entries() -> runner.triggers.Entries {
+    let mut entries = runner.triggers.empty_entries()
+    result.unwrap(coordination.delivery.allow(mut entries, worker_targets()))
+    let timer = result.unwrap(runner.triggers.transact(code.describe(expiration)))
+    result.unwrap(runner.triggers.allow(mut entries, timer))
+    take entries
+}
+
+fn expiration(mut tx: store.Tx, h: CheckoutTables, caller: runner.Caller,
+    take id: coordination.reservation.OrderId) -> Result[(), ()] {
+    if caller.issuer != 0 || caller.subject != b"supervisor" {
+        return Error(())
+    }
+    coordination.reservation.deadline(mut tx, h.orders, h.workers, worker_targets(), id) ?=> |_| ()
+    Ok(())
+}
+
+fn supervise(mut tx: store.Tx, h: CheckoutTables, caller: runner.Caller,
+    take wake: coordination.delivery.Wake) -> Result[(), ()] {
+    if caller.issuer != 0 || caller.subject != b"supervisor" {
+        return Error(())
+    }
+    coordination.delivery.supervise(mut tx, h.workers, worker_targets(), wake, fn(_tx: store.Tx,
+        _row: coordination.delivery.Row, _ms: u64) -> Result[bool, store.Error] {
+        Ok(false)
+    }) ?=> |_| ()
+    Ok(())
+}
+
+fn fold(mut tx: store.Tx, h: CheckoutTables, ack: coordination.delivery.Ack) -> Result[(), ()] {
+    coordination.reservation.acknowledge(mut tx, h.orders, h.workers, worker_targets(),
+        ack) ?=> |_| ()
+    Ok(())
+}
+
+fn work_body(mut ctx: runner.steps.Ctx[coordination.delivery.Grant],
+    take job: coordination.delivery.Job) -> Result[(), runner.steps.StepError[()]] waits {
+    coordination.delivery.drive(mut ctx, take job, code.describe(fold))
+}
+
+fn deliver(g: CheckoutGrant, _caller: runner.Caller, take job: coordination.delivery.Job) -> Result[
+    (), Capacity] waits {
+    let Delivery(ctx, routes) = view g else {
+        return Error(Capacity(requested: 1, available: 0))
+    }
+    let Some(shard) = coreledger.split.shard(string.as_bytes(job.target.place)) else {
+        return Error(Capacity(requested: 1, available: 0))
+    }
+    let mut limits = std.http_client.limits(65536)
+    limits.redirects = Return
+    limits.conns_max = 1
+    limits.waiters_max = 1
+    let pool = result.unwrap(std.http_client.pool(routes.net, routes.clock, routes.tasks, System,
+        limits))
+    let client = std.http_client.handle(pool)
+    let mut base = string.from("https://127.0.0.1:")
+    string.push_u64(mut base, 17801 + (int.widen(shard) : u64))
+    let mut resolver = effect.place.resolver(routes.clock, 4000)
+    let credential = view routes.tokens[int.widen(shard)]
+    effect.place.grant(mut resolver, clone(job.target), result.unwrap(std.http_client.endpoint(
+        client, base)), "/receive", secret.share(credential))
+    effect.place.grant(mut resolver, clone(job.lookup), result.unwrap(std.http_client.endpoint(
+        client, base)), "/lookup", secret.share(credential))
+    let _ = coordination.delivery.run_worker(ctx, take resolver, 32768, take job, work_body)
+    Ok(())
+}
+
+type SplitRequest: codec + send {
+    order_id: u64,
+    source: u32,
+    merchant: u32,
+    platform: u32,
+    gross: i64,
+    fee: i64,
+    expires_at: u64
+}
+
+fn admit(mut tx: store.Tx, h: CheckoutTables, caller: runner.Caller, take req: SplitRequest) ->
+    Result[reservation.order.Plan, ()] {
+    if caller.issuer != 2 {
+        return Error(())
+    }
+    let plan = coreledger.split.plan(req.order_id, req.source, req.merchant, req.platform,
+        req.gross, req.fee, req.expires_at)?
+    let timer = result.unwrap(runner.triggers.transact(code.describe(expiration)))
+    let saved = coordination.reservation.submit(mut tx, h.orders, h.workers, worker_targets(),
+        h.triggers, worker_entries(), timer, b"checkout", caller, plan, coreledger.split.routes(),
+        16, 250, fn(name: Bytes) -> Option[coordination.reservation.Address] {
+        let place = result.unwrap(string.from_utf8(clone(name)))
+        Some(coordination.reservation.Address(send_to: effect.place.PlaceRef(place: string.from(
+            place), operation: "receive"), lookup: effect.place.PlaceRef(place: string.from(place),
+            operation: "lookup")))
+    }) ?=> |_| ()
+    Ok(clone(saved.submission.plan))
+}
+
+fn order_status(mut tx: store.Tx, h: CheckoutTables, caller: runner.Caller, take id: u64) -> Result[
+    reservation.order.Order, ()] {
+    let Some(saved) = coordination.reservation.checkout(tx, h.orders,
+        coordination.reservation.OrderId(coordinator: b"checkout", order_id: id)) ?=> |_| () else {
+        return Error(())
+    }
+    if saved.submission.client != caller {
+        return Error(())
+    }
+    Ok(clone(saved.order))
+}
+
+fn checkout_register(mut reg: runner.Registry[CheckoutGrant, CheckoutTables]) -> Result[(),
+    runner.RegisterError] {
+    coordination.delivery.register(mut reg, fn(h: CheckoutTables) -> runner.triggers.Tables {
+        clone(h.triggers)
+    }, fn(h: CheckoutTables) -> runner.steps.Tables {
+        clone(h.steps)
+    }, fn(h: CheckoutTables) -> CheckoutTables {
+        clone(h)
+    }, code.describe(deliver), code.describe(supervise), code.describe(fold), 262144,
+        runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(expiration), 262144, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(admit), 524288, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(order_status), 524288, runner.DEFAULT_STEPS)
+}
+
+fn print_reply[A: codec](out: Stderr, value: A) -> Result[(), Exit] waits {
+    let invalid = Exit(status: 1u8)
+    let format: std.json.Format[A] = std.json.typed() ?=> |_| invalid
+    let mut data: Bytes = list.new()
+    let mut scratch: Bytes = list.new()
+    let _ = std.json.push_typed(format, value, mut data, mut scratch) ?=> |_| invalid
+    let mut line = string.from_utf8(take data) ?=> |_| invalid
+    string.push(mut line, "\n")
+    let _ = stderr.write(out, line) ?=> |_| invalid
+    Ok(())
+}
+
+fn argument(argv: Args, i: u64) -> String {
+    let value = option.unwrap(args.get(argv, i))
+    string.from(value)
+}
+
+fn buyer_command(dir: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, argv: Args,
+    out: Stderr) -> Result[(), Exit] waits {
+    let invalid = Exit(status: 2u8)
+    let operation = option.unwrap(args.get(argv, 1))
+    let order_id: u64 = int.parse(argument(argv, 2)) ?=> |_| invalid
+    let supplied = std.file.read_bounded(dir, "buyer.key", 16) ?=> |_| invalid
+    let keys = runner.client.entry_keys(code.describe(checkout_register)) ?=> |_| invalid
+    let mut c = runner.client.client_at(tasks, net, clock, random, keys, std.wsock.defaults(
+        std.http_origin.native_origin()), Addr(ip: V4(0x7f000001u32), port: 17707), b"127.0.0.1",
+        Provider(fn() -> Option[Bytes] {
+        Some(clone(supplied))
+    }), None, 5000) ?=> |_| invalid
+    if operation == "submit" {
+        if args.len(argv) != 6 {
+            return Error(invalid)
+        }
+        let request = SplitRequest(order_id, source: 0, merchant: 2, platform: 5, gross: int.parse(
+            argument(argv, 3)) ?=> |_| invalid, fee: int.parse(argument(argv, 4)) ?=> |_| invalid,
+            expires_at: int.parse(argument(argv, 5)) ?=> |_| invalid)
+        let reply = runner.client.call(mut c, runner.client.transact_entry(code.describe(admit)),
+            take request, 5000) ?=> |_| invalid
+        let runner.client.Replied(answer: take got, ..) = take reply
+        let Returned(Ok(take plan)) = take got else {
+            return Error(invalid)
+        }
+        print_reply(out, plan)?
+    } else if operation == "status" {
+        let reply = runner.client.call(mut c, runner.client.transact_entry(code.describe(
+            order_status)), order_id, 5000) ?=> |_| invalid
+        let runner.client.Replied(answer: take got, ..) = take reply
+        let Returned(Ok(take order)) = take got else {
+            return Error(invalid)
+        }
+        print_reply(out, order)?
+    } else {
+        return Error(invalid)
+    }
+    runner.client.close(take c)
+    Ok(())
+}

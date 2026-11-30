@@ -1,8 +1,3 @@
-pub type Host: codec {
-    name: String,
-    online: bool
-}
-
 pub type Tier: codec = Memory | LocalNvme | RemoteObject
 
 pub type Segment: codec {
@@ -11,8 +6,8 @@ pub type Segment: codec {
 }
 
 pub type Merchant: codec {
-    host: u32,
-    epoch: u64,
+    placement: fleet_kernel.move_kernel.State,
+    escrow: split.Escrow,
     active: bool,
     last_use: u64,
     book: ledger.Book,
@@ -33,7 +28,9 @@ pub type Packet: codec {
 }
 
 pub type World: codec {
-    hosts: List[Host],
+    fleet: fleet.Membership,
+    checkout: fleet_kernel.move_kernel.State,
+    orders: List[split.Order],
     merchants: List[Merchant],
     packets: List[Packet],
     tick: u64,
@@ -44,18 +41,19 @@ pub type World: codec {
 const CLIENT: u32 = 3
 
 pub fn init_world(seed: u32) -> World {
-    let mut hosts: List[Host] = list.new()
-    for name in["host-a", "host-b", "host-c"] {
-        list.push(mut hosts, Host(name: string.from(name), online: true))
-    }
+    let mut members = fleet.membership()
+    let checkout = fleet.genesis(6, seed % 3)
+    fleet.advertise(mut members, checkout)
     let mut merchants: List[Merchant] = list.new()
     for id in 0u32 .. 6u32 {
-        list.push(mut merchants, Merchant(host: (id + seed % 3) % 3, epoch: 1, active: id < 2,
-            last_use: 0, book: ledger.opening(), pending: list.new(), segments: list.new(),
-            declined: list.new()))
+        let placement = fleet.genesis(int.widen(id), (id + seed % 3) % 3)
+        fleet.advertise(mut members, placement)
+        list.push(mut merchants, Merchant(placement: take placement, escrow: split.empty(),
+            active: id < 2, last_use: 0, book: ledger.opening(), pending: list.new(),
+            segments: list.new(), declined: list.new()))
     }
-    World(hosts: take hosts, merchants: take merchants, packets: list.new(), tick: 0,
-        next_request: 1, reply: None)
+    World(fleet: take members, checkout: take checkout, orders: list.new(),
+        merchants: take merchants, packets: list.new(), tick: 0, next_request: 1, reply: None)
 }
 
 fn packet(mut w: World, event: Event, shard: u32, source: u32, target: u32) {
@@ -63,7 +61,7 @@ fn packet(mut w: World, event: Event, shard: u32, source: u32, target: u32) {
         target: target, born: w.tick))
 }
 
-fn receipt(rows: List[ledger.Receipt], id: u64) -> Option[ledger.Receipt] {
+fn find_receipt(rows: List[ledger.Receipt], id: u64) -> Option[ledger.Receipt] {
     for r in rows {
         if r.request.request_id == id {
             return Some(clone(r))
@@ -73,14 +71,14 @@ fn receipt(rows: List[ledger.Receipt], id: u64) -> Option[ledger.Receipt] {
 }
 
 fn lookup(m: Merchant, id: u64) -> Option[ledger.Receipt] {
-    if let Some(take r) = receipt(m.pending, id) {
+    if let Some(take r) = find_receipt(m.pending, id) {
         return Some(take r)
     }
-    if let Some(take r) = receipt(m.declined, id) {
+    if let Some(take r) = find_receipt(m.declined, id) {
         return Some(take r)
     }
     for segment in m.segments {
-        if let Some(take r) = receipt(segment.rows, id) {
+        if let Some(take r) = find_receipt(segment.rows, id) {
             return Some(take r)
         }
     }
@@ -95,7 +93,7 @@ fn flush(mut w: World, shard: u32) {
     }
     let rows = replace(mut w.merchants[i].pending, list.new())
     list.push(mut w.merchants[i].segments, Segment(tier: Memory, rows: take rows))
-    let h = w.merchants[i].host
+    let h = (int.narrow(w.merchants[i].placement.incumbent_node) : u32)
     packet(mut w, Flushed(count), shard, h, h)
 }
 
@@ -106,12 +104,12 @@ fn write(mut w: World, shard: u32, host: u32, epoch: u64, req: ledger.Request) {
         packet(mut w, NoRoute, shard, CLIENT, host)
         return
     }
-    let owner = w.merchants[i].host
-    if host != owner || epoch != w.merchants[i].epoch {
+    let owner = (int.narrow(w.merchants[i].placement.incumbent_node) : u32)
+    if host != owner || epoch != w.merchants[i].placement.known_head.pair.epoch {
         packet(mut w, Fenced, shard, host, owner)
         return
     }
-    if !w.hosts[int.widen(owner)].online {
+    if !fleet.online(w.fleet, owner) {
         packet(mut w, NoRoute, shard, CLIENT, owner)
         return
     }
@@ -122,7 +120,13 @@ fn write(mut w: World, shard: u32, host: u32, epoch: u64, req: ledger.Request) {
     w.merchants[i].last_use = w.tick
     packet(mut w, Submitted, shard, CLIENT, owner)
     let previous = lookup(w.merchants[i], req.request_id)
-    match ledger.decide(mut w.merchants[i].book, req, previous) {
+    let reserved = if req.credit < 3 {
+        let a = split.account(w.merchants[i].book, w.merchants[i].escrow, req.credit)
+        a.pending_debits + a.pending_credits
+    } else {
+        0u64
+    }
+    match ledger.decide_with_holds(mut w.merchants[i].book, req, previous, reserved) {
         New(take r) => {
             match r.outcome {
                 Posted(_) => {
@@ -151,8 +155,9 @@ fn submit(mut w: World, shard: u32, req: ledger.Request) {
         packet(mut w, NoRoute, shard, CLIENT, CLIENT)
         return
     }
-    let host = w.merchants[i].host
-    let epoch = w.merchants[i].epoch
+    let route = option.unwrap(fleet_kernel.advisory.route(w.fleet.routes, i))
+    let host: u32 = int.narrow(route.owner_node)
+    let epoch = route.generation
     write(mut w, shard, host, epoch, req)
 }
 
@@ -171,7 +176,7 @@ pub fn drop_reply_and_retry(take state: World, request_id: u64, shard: u32, debi
     submit(mut w, shard, req)
     if let Some(_) = w.reply {
         flush(mut w, shard)
-        let owner = w.merchants[int.widen(shard)].host
+        let owner = (int.narrow(w.merchants[int.widen(shard)].placement.incumbent_node) : u32)
         w.reply = None
         packet(mut w, ReplyLost, shard, owner, CLIENT)
         submit(mut w, shard, req)
@@ -181,20 +186,21 @@ pub fn drop_reply_and_retry(take state: World, request_id: u64, shard: u32, debi
 
 fn relocate(mut w: World, shard: u32, target: u32) {
     let i: u64 = int.widen(shard)
-    let old = w.merchants[i].host
+    let old = (int.narrow(w.merchants[i].placement.incumbent_node) : u32)
     if old == target {
         return
     }
     flush(mut w, shard)
-    w.merchants[i].epoch += 1
-    w.merchants[i].host = target
+    if !fleet.move_owner(mut w.fleet, mut w.merchants[i].placement, target) {
+        return
+    }
     packet(mut w, Moved, shard, old, target)
 }
 
 pub fn move_shard(take state: World, shard: u32, target_host: u32) -> World {
     let mut w = take state
-    if (int.widen(shard) : u64) < list.len(w.merchants) && (int.widen(target_host) : u64) <
-        list.len(w.hosts) && w.hosts[int.widen(target_host)].online {
+    if (int.widen(shard) : u64) < list.len(w.merchants) && (int.widen(target_host) : u64) < 3u64 &&
+        fleet.online(w.fleet, target_host) {
         relocate(mut w, shard, target_host)
     } else {
         packet(mut w, NoRoute, shard, CLIENT, target_host)
@@ -227,18 +233,25 @@ pub fn send_stale_write(take state: World, shard: u32, old_host: u32, old_epoch:
 
 pub fn kill_host(take state: World, host: u32) -> World {
     let mut w = take state
-    if (int.widen(host) : u64) >= list.len(w.hosts) || !w.hosts[int.widen(host)].online {
+    if (int.widen(host) : u64) >= 3u64 || !fleet.online(w.fleet, host) {
         return take w
     }
-    w.hosts[int.widen(host)].online = false
+    fleet.lose(mut w.fleet, host)
     packet(mut w, HostDown, 0, host, host)
+    if w.checkout.incumbent_node == int.widen(host) {
+        for offset in 1u32 .. 3u32 {
+            if fleet.move_owner(mut w.fleet, mut w.checkout, (host + offset) % 3) {
+                break
+            }
+        }
+    }
     for i in 0u64 .. list.len(w.merchants) {
-        if w.merchants[i].host != host {
+        if (int.narrow(w.merchants[i].placement.incumbent_node) : u32) != host {
             continue
         }
         for offset in 1u32 .. 3u32 {
             let target = (host + offset) % 3
-            if w.hosts[int.widen(target)].online {
+            if fleet.online(w.fleet, target) {
                 relocate(mut w, int.narrow(i), target)
                 break
             }
@@ -255,7 +268,7 @@ pub fn spill_cold_tier(take state: World, shard: u32) -> World {
         return take w
     }
     flush(mut w, shard)
-    let owner = w.merchants[i].host
+    let owner = (int.narrow(w.merchants[i].placement.incumbent_node) : u32)
     for j in 0u64 .. list.len(w.merchants[i].segments) {
         let tier: Tier = match w.merchants[i].segments[j].tier {
             Memory => LocalNvme,
@@ -283,6 +296,9 @@ pub fn burst_transfers(take state: World, count: u32) -> World {
 pub fn step_tick(take state: World) -> World {
     let mut w = take state
     w.tick += 1
+    for i in 0u64 .. list.len(w.orders) {
+        advance(mut w, i)
+    }
     let old = replace(mut w.packets, list.new())
     for p in take old {
         if w.tick - p.born < 3 {
@@ -293,7 +309,7 @@ pub fn step_tick(take state: World) -> World {
         flush(mut w, int.narrow(i))
         if w.merchants[i].active && w.tick - w.merchants[i].last_use >= 3 {
             w.merchants[i].active = false
-            let owner = w.merchants[i].host
+            let owner = (int.narrow(w.merchants[i].placement.incumbent_node) : u32)
             packet(mut w, Slept, int.narrow(i), owner, owner)
         }
     }
@@ -301,10 +317,101 @@ pub fn step_tick(take state: World) -> World {
 }
 
 pub fn conservation(state: World) -> bool {
-    for m in state.merchants {
-        if !ledger.conserved(m.book) {
-            return false
+    let money = totals(state)
+    list.len(state.merchants) == 6 && money.spendable + money.in_flight == 90000
+}
+
+pub fn order_index(w: World, id: u64) -> Option[u64] {
+    for i in 0u64 .. list.len(w.orders) {
+        if w.orders[i].saved.plan.order_id == id {
+            return Some(i)
         }
     }
-    list.len(state.merchants) == 6
+    None
+}
+
+pub fn submit_split(mut w: World, id: u64, source: u32, merchant: u32, platform: u32, gross: i64,
+    fee: i64, expires_at: u64) {
+    let plan = result.unwrap(split.plan(id, source, merchant, platform, gross, fee, expires_at))
+    let prior = order_index(w, id)
+    let existing: Option[reservation.order.Order] = match prior {
+        Some(i) => Some(clone(w.orders[i].saved)),
+        None => None
+    }
+    let order = result.unwrap(reservation.order.admit(existing, plan, split.routes(), 16, w.tick))
+    if prior == None {
+        list.push(mut w.orders, split.Order(saved: take order, awaiting: None, drop_reply: None))
+    }
+}
+
+fn advance(mut w: World, index: u64) {
+    if !fleet.online(w.fleet, int.narrow(w.checkout.incumbent_node)) {
+        return
+    }
+    let next = result.unwrap(reservation.order.decide(w.orders[index].saved, Wake, w.tick))
+    w.orders[index].saved = take next
+    if let Some(take receipt) = replace(mut w.orders[index].awaiting, None) {
+        w.orders[index].saved = result.unwrap(reservation.order.decide(w.orders[index].saved,
+            Received(take receipt), w.tick))
+        return
+    }
+    let eligible = reservation.order.eligible(w.orders[index].saved)
+    if list.len(eligible) == 0 {
+        return
+    }
+    // Deliver incoming prepares first. Debit acknowledgement gates all outgoing credit commits.
+    let mut selected = 0u64
+    for i in 0u64 .. list.len(eligible) {
+        if eligible[i].phase == Reserve && eligible[i].terms.side == Credit {
+            selected = i
+            break
+        }
+    }
+    let work = view eligible[selected]
+    let m = option.unwrap(split.shard(work.terms.participant))
+    let i: u64 = int.widen(m)
+    let host: u32 = int.narrow(w.merchants[i].placement.incumbent_node)
+    if !fleet.online(w.fleet, host) {
+        return
+    }
+    let mut escrow = replace(mut w.merchants[i].escrow, split.empty())
+    let receipt = split.apply(mut w.merchants[i].book, mut escrow, work, w.tick)
+    w.merchants[i].escrow = take escrow
+    if w.orders[index].drop_reply == Some((work.terms.id.leg, work.phase)) {
+        w.orders[index].drop_reply = None
+        packet(mut w, ReplyLost, m, host, int.narrow(w.checkout.incumbent_node))
+    } else {
+        w.orders[index].awaiting = Some(take receipt)
+    }
+}
+
+pub type Money: codec {
+    spendable: u64,
+    held: u64,
+    outgoing: u64,
+    incoming: u64,
+    in_flight: u64
+}
+
+pub fn totals(state: World) -> Money {
+    let mut sum = Money(spendable: 0, held: 0, outgoing: 0, incoming: 0, in_flight: 0)
+    for m in state.merchants {
+        for balance in m.book.balances {
+            sum.spendable += (int.narrow(balance) : u64)
+        }
+        for row in m.escrow.rows {
+            if row.state == Prepared && row.terms.side == Debit {
+                sum.held += row.terms.amount
+            }
+            if row.state == Committed {
+                if row.terms.side == Debit {
+                    sum.outgoing += row.terms.amount
+                } else {
+                    sum.incoming += row.terms.amount
+                }
+            }
+        }
+    }
+    sum.in_flight = sum.held + sum.outgoing - sum.incoming
+    sum
 }

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 entries=()
 for action in init_world submit_transfer drop_reply_and_retry move_shard send_stale_write kill_host \
-    spill_cold_tier burst_transfers step_tick conservation overview merchant packet_at last_reply; do
+    spill_cold_tier burst_transfers step_tick conservation overview merchant packet_at last_reply submit_split drop_next_phase_reply order_status leg_at money_totals; do
     entries+=(--entry "hirsel.ai/payment_ledger_core@1/browser/$action")
 done
 args=(packages/payment-ledger-core --target wasm32-unknown-unknown "${entries[@]}")

@@ -20,6 +20,43 @@ The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Account
 
 [Place and schema](packages/payment-ledger-place/place.hirsel) · [Server configuration](packages/payment-ledger-place/server.hirsel)
 
+## Run a marketplace split
+
+Build the native executable above. The loopback launcher needs Python 3 with the
+`cryptography` package. It provisions a separate directory for each of six
+merchant Stores, the checkout and the follower reconciliation Store. Each merchant
+has a distinct JWT audience. The launcher terminates TLS for the granted outbound
+routes on ports 17801 through 17806 and forwards to the merchant writers on ports
+17701 through 17706. The checkout serves its wire API on port 17707.
+
+```sh
+python3 scripts/marketplace.py build/market
+```
+
+In another shell, submit the split with an absolute Unix millisecond deadline.
+The buyer credential in the checkout directory survives restarts.
+
+```sh
+(cd build/market/checkout && ../../payment-ledger buyer submit 41 1000 30 4102444800000)
+(cd build/market/checkout && ../../payment-ledger buyer status 41)
+```
+
+M0 reserves 1,000 cash. M2 reserves headroom for 970 in clearing and M5 for 30
+in reserve. The checkout records its decision before sending a commit, and
+acknowledges the debit before releasing either credit commit. A committed credit
+whose reply was lost can be recovered from the participant's authenticated
+`/lookup` endpoint. Merchant `/transfer` and `/balance` use a buyer credential
+scoped to the merchant. An authenticated `GET /postings` returns the merchant
+Store version and its cross-leg journal rows, including sequence keys and complete
+phase receipts. The checkout accepts the provisioned 16-byte buyer credential.
+The original single-writer command and statement remain available on port 17700.
+
+After stopping the launcher, run `(cd build/market && ../payment-ledger audit)`
+to compare the six follower positions and rows against direct merchant cuts and
+the separate cross-leg posting journals. The result is the number of committed
+leg postings. Run `python3 scripts/verify-marketplace.py` for the native fault
+fixtures on fresh Stores.
+
 ## Build the browser bundle
 
 ```sh
@@ -46,7 +83,7 @@ const merchant = returned(browser.merchant(state, 0, budget))
 
 Six merchant Places share three simulated hosts. Each action returns new state bytes. Use `overview`, `merchant`, `last_reply`, and `packet_at` to draw the state. Packet endpoints 0–2 identify hosts and 3 identifies the client. A tick flushes each pending batch into a memory segment. Two spill actions move its receipts through local NVMe to remote storage. An idle merchant packs after three ticks. Moving a Place changes its epoch, including when it returns to an earlier host.
 
-The browser models placement, batching, failover and tier movement in memory. The native executable runs one disk-backed merchant Place. All balances, amounts, request IDs and journal ordinals cross the JavaScript boundary as `bigint`.
+The browser runs the production Fleet move kernel against a deterministic head register. The roster, heartbeat health calculation and route advertisements come from `fleet_kernel@1`. Batching, transport, host loss and storage tiers are simulated. All balances, amounts, request IDs and journal ordinals cross the JavaScript boundary as `bigint`.
 
 ## Run the laws
 
@@ -54,5 +91,7 @@ The browser models placement, batching, failover and tier movement in memory. Th
 hirsel test packages/payment-ledger-core
 hirsel test packages/payment-ledger-place
 ```
+
+Use `submit_split` and `step_tick` to advance one participant write or checkout acknowledgement per order. `drop_next_phase_reply` drops the selected reply after the merchant applies it. Read `order_status`, `leg_at` and `money_totals` for the durable cuts. Spendable value plus held debits plus committed outgoing debits minus committed incoming credits stays at 90,000.
 
 The Place law subscribes over a loopback socket, submits a transfer and an overdraft, cancels the running Place, then reopens the same Store and retries the acknowledged payment.

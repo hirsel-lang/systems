@@ -1,0 +1,81 @@
+pub type Membership: codec {
+    members: fleet_kernel.roster.Roster,
+    routes: fleet_kernel.advisory.AdvisoryState,
+    now_ns: u64,
+}
+
+pub fn membership() -> Membership {
+    let mut members = fleet_kernel.roster.empty()
+    let mut routes = fleet_kernel.advisory.empty_advisory()
+    for node in 0u64 .. 3u64 {
+        let pin = fleet_kernel.roster.Pin(a: node, b: 0, c: 0, d: 1)
+        let listen = fleet_kernel.roster.Listen(ip: Ip4(0x7f000001u32), port: int.narrow(17701u64 +
+            node))
+        let _ = result.unwrap(fleet_kernel.roster.enroll(mut members, node, pin, listen))
+        let _ = result.unwrap(fleet_kernel.roster.join(mut members, node, 1, pin))
+        fleet_kernel.advisory.set_heartbeat(mut routes, node, 1)
+    }
+    Membership(members: take members, routes: take routes, now_ns: 1)
+}
+
+pub fn online(f: Membership, host: u32) -> bool {
+    let node: u64 = int.widen(host)
+    let mut fresh = fleet_kernel.health.empty()
+    fleet_kernel.health.heard(mut fresh, node, fleet_kernel.advisory.heartbeat(f.routes, node))
+    let observer = fleet_kernel.health.LocalHost(node: 3, incarnation: 1, controller: 3)
+    fleet_kernel.health.health(f.members, fresh, observer, node, f.now_ns) == Healthy
+}
+
+pub fn lose(mut f: Membership, host: u32) {
+    let next = f.now_ns + 6000000000
+    for other in 0u32 .. 3u32 {
+        if other != host && online(f, other) {
+            fleet_kernel.advisory.set_heartbeat(mut f.routes, int.widen(other), next)
+        }
+    }
+    f.now_ns = next
+}
+
+pub fn genesis(place: u64, owner: u32) -> fleet_kernel.move_kernel.State {
+    let head = fleet_kernel.move_kernel.HeadView(pair: fleet_kernel.move_kernel.HeadPair(epoch: 1,
+        holder: fleet_kernel.move_kernel.id16_from_u64(int.widen(owner))), origin: None)
+    fleet_kernel.move_kernel.init_state(place, 1, int.widen(owner), 1, head)
+}
+
+pub fn advertise(mut f: Membership, state: fleet_kernel.move_kernel.State) {
+    fleet_kernel.advisory.set_route(mut f.routes, fleet_kernel.advisory.RouteEntry(
+        range_id: state.place_id, generation: state.known_head.pair.epoch,
+        owner_node: state.incumbent_node))
+}
+
+pub fn move_owner(mut f: Membership, mut state: fleet_kernel.move_kernel.State, target: u32) ->
+    bool {
+    if !online(f, target) {
+        return false
+    }
+    let member = option.unwrap(fleet_kernel.roster.lookup(f.members, int.widen(target)))
+    let (take requested, take actions) = fleet_kernel.move_kernel.step(state, RequestMove(
+        member.node, member.incarnation, state.known_head.pair.epoch + 1, 0))
+    for action in actions {
+        if let EmitOutbox(entry) = action {
+            if let IssueClaim(node, _, _, auth) = entry.cmd {
+                let head = state.known_head
+                if auth.expect != Some(head.pair) {
+                    return false
+                }
+                let epoch = head.pair.epoch + 1
+                let next = fleet_kernel.move_kernel.HeadView(
+                    pair: fleet_kernel.move_kernel.HeadPair(epoch,
+                    holder: fleet_kernel.move_kernel.id16_from_u64(node)), origin: Some(
+                    fleet_kernel.move_kernel.next_origin(head.origin, epoch, auth.attempt,
+                    auth.class)))
+                let (take settled, _) = fleet_kernel.move_kernel.step(requested, ClaimOutcome(
+                    auth.attempt, ClaimWon(next)))
+                state = take settled
+                advertise(mut f, state)
+                return state.incumbent_node == node && state.known_head == next
+            }
+        }
+    }
+    false
+}

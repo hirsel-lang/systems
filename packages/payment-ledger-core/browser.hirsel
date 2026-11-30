@@ -79,8 +79,8 @@ pub type LastReply: codec = NoReply | Reply(ledger.Receipt)
 
 pub fn overview(state: Bytes) -> Overview {
     let w = unpack(state)
-    Overview(tick: w.tick, host_a: w.hosts[0].online, host_b: w.hosts[1].online,
-        host_c: w.hosts[2].online, merchants: int.narrow(list.len(w.merchants)),
+    Overview(tick: w.tick, host_a: fleet.online(w.fleet, 0), host_b: fleet.online(w.fleet, 1),
+        host_c: fleet.online(w.fleet, 2), merchants: int.narrow(list.len(w.merchants)),
         packets: int.narrow(list.len(w.packets)))
 }
 
@@ -103,7 +103,8 @@ pub fn merchant(state: Bytes, shard: u32) -> MerchantView {
             },
         }
     }
-    MerchantView(host: m.host, epoch: m.epoch, active: m.active, posted: m.book.posted,
+    MerchantView(host: int.narrow(m.placement.incumbent_node),
+        epoch: m.placement.known_head.pair.epoch, active: m.active, posted: m.book.posted,
         cash: m.book.balances[0], clearing: m.book.balances[1], reserve: m.book.balances[2],
         pending: list.len(m.pending), memory: memory, nvme: nvme, remote: remote)
 }
@@ -119,4 +120,71 @@ pub fn last_reply(state: Bytes) -> LastReply {
         Some(r) => Reply(clone(r)),
         None => NoReply,
     }
+}
+
+pub fn submit_split(state: Bytes, order_id: u64, source: u32, destination: u32, platform: u32,
+    gross: i64, fee: i64, expires_at: u64) -> Bytes {
+    let mut w = unpack(state)
+    world.submit_split(mut w, order_id, source, destination, platform, gross, fee, expires_at)
+    pack(w)
+}
+
+pub fn drop_next_phase_reply(state: Bytes, order_id: u64, leg: u32, phase: reservation.Phase) ->
+    Bytes {
+    let mut w = unpack(state)
+    let i = option.unwrap(world.order_index(w, order_id))
+    w.orders[i].drop_reply = Some((leg, phase))
+    pack(w)
+}
+
+pub type OrderStatus: codec {
+    decision: reservation.Decision,
+    complete: bool,
+    host: u32,
+    epoch: u64,
+    expires_at: u64,
+    legs: u32
+}
+
+pub fn order_status(state: Bytes, order_id: u64) -> OrderStatus {
+    let w = unpack(state)
+    let order = view w.orders[option.unwrap(world.order_index(w, order_id))].saved
+    OrderStatus(decision: order.decision, complete: reservation.order.complete(order),
+        host: int.narrow(w.checkout.incumbent_node), epoch: w.checkout.known_head.pair.epoch,
+        expires_at: order.plan.expires_at, legs: int.narrow(list.len(order.plan.legs)))
+}
+
+pub type LegView: codec {
+    terms: reservation.Terms,
+    participant_state: Option[reservation.State],
+    reserve_receipt: Option[reservation.Receipt],
+    terminal_receipt: Option[reservation.Receipt],
+    acknowledged: reservation.order.Leg,
+    journal_posts: u64
+}
+
+pub fn leg_at(state: Bytes, order_id: u64, leg: u32) -> LegView {
+    let w = unpack(state)
+    let order = view w.orders[option.unwrap(world.order_index(w, order_id))].saved
+    let i: u64 = int.widen(leg)
+    let t = view order.plan.legs[i]
+    let escrow = view w.merchants[int.widen(option.unwrap(split.shard(t.participant)))].escrow
+    let mut v = LegView(terms: clone(t), participant_state: None, reserve_receipt: None,
+        terminal_receipt: None, acknowledged: clone(order.progress[i]), journal_posts: 0)
+    if let Some(j) = split.row_index(escrow, t.id) {
+        let row = view escrow.rows[j]
+        v.participant_state = Some(row.state)
+        v.reserve_receipt = clone(row.reserve_receipt)
+        v.terminal_receipt = clone(row.terminal_receipt)
+    }
+    for receipt in escrow.journal {
+        if receipt.terms.id == t.id {
+            v.journal_posts += 1
+        }
+    }
+    v
+}
+
+pub fn money_totals(state: Bytes) -> world.Money {
+    world.totals(unpack(state))
 }

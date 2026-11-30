@@ -1,0 +1,184 @@
+type MerchantSource {
+    name: String,
+    directory: Dir,
+    id: store.StoreId
+}
+
+fn market_opening() -> store.Opening {
+    let mut sizes = store.default_settings()
+    sizes.limits = Some(store.small_place_limits())
+    sizes.resident_limit = Some(16777216)
+    sizes.checkpoint_bytes = Some(4194304)
+    sizes.group_bytes = Some(65536)
+    store.writer_opening(Directory, 67108864, sizes)
+}
+
+fn reconciliation(mut db: store.Db, mode: store.Mode, sources: List[MerchantSource],
+    owner: store.FollowerOwner, clock: Clock) -> Result[List[coordination.rollup.Source[
+    reservation.Row]], store.Error] waits {
+    let mut d = store.declare(db, mode)?
+    let images: coordination.rollup.Tables[reservation.Row] = coordination.rollup.declare_tables(
+        mut d, "merchant_legs")?
+    let mut ids = store.followers()
+    let mut readers: List[coordination.rollup.Source[reservation.Row]] = list.new()
+    for source in sources {
+        let plan = result.unwrap(store.follower_plan(Directory, market_opening()))
+        let follower = store.follower(mut ids, store.follower_slot(owner, plan)?,
+            store.log_authority(source.directory), clock, Some(source.id))?
+        let mut declaration = store.declare_follower(follower)
+        let i = option.unwrap(coreledger.split.shard(string.as_bytes(source.name)))
+        let handles = participant_schema(mut declaration, i)?
+        let Some(p) = view handles.market else {
+            return Error(Foreign)
+        }
+        let rows: store.Table[Bytes, reservation.Row] = clone(p.evidence)
+        store.seal_follower(follower, take declaration)?
+        list.push(mut readers, coordination.rollup.register(mut d, images, source.name, source.id,
+            rows, take follower, store.cadence(), 16777216)?)
+    }
+    let _ = store.seal(mut db, take d)?
+    Ok(take readers)
+}
+
+type MerchantCut {
+    id: store.StoreId,
+    at: u64,
+    available: u64,
+    rows: Map[Bytes, reservation.Row],
+    postings: u64
+}
+
+fn merchant_cut(db: store.Db, h: Tables) -> Result[MerchantCut, store.Error] waits {
+    let cut = store.snapshot(db)
+    let reader = store.reader(db, 0)?
+    let book = option.unwrap(store.cell_get(reader, cut, h.book)?)
+    let mut cash = 0u64
+    for amount in book.balances {
+        cash += (int.narrow(amount) : u64)
+    }
+    let Some(p) = view h.market else {
+        return Error(Foreign)
+    }
+    let mut scanned = store.scan(reader, cut, p.evidence, Unbounded, Unbounded)?
+    let mut rows: Map[Bytes, reservation.Row] = map.new()
+    while let Some((take key, take row)) = store.next(reader, mut scanned)? {
+        map.insert(mut rows, take key, take row)
+    }
+    let mut entries = store.seq_scan(reader, cut, p.journal, Unbounded, Unbounded)?
+    let mut posted_keys: Map[Bytes, bool] = map.new()
+    let mut posts = 0u64
+    while let Some((_, take receipt)) = store.next(reader, mut entries)? {
+        let mut key: Bytes = list.new()
+        std.codec.encode((std.codec.of() : std.codec.Codec[reservation.ReservationId]),
+            receipt.terms.id, mut key) ?=> |_| Limit(Key)
+        let Some(row) = map.get(rows, key) else {
+            return Error(Foreign)
+        }
+        if row.terminal_receipt != Some(clone(receipt)) || receipt.outcome !=
+            (Posted : reservation.Outcome) {
+            return Error(Foreign)
+        }
+        if map.contains(posted_keys, key) {
+            return Error(Foreign)
+        }
+        map.insert(mut posted_keys, take key, true)
+        posts += 1
+    }
+    Ok(MerchantCut(id: store.snapshot_identity(cut), at: store.version(cut), available: cash,
+        rows: take rows, postings: posts))
+}
+
+fn audit_merchants(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[u64,
+    store.Error] waits {
+    let mut sources: List[MerchantSource] = list.new()
+    let mut cuts: List[MerchantCut] = list.new()
+    let mut plans: List[store.FollowerPlan] = list.new()
+    let mut cash = 0u64
+    for i in 0u32 .. 6u32 {
+        let name = result.unwrap(string.from_utf8(coreledger.split.participant(i)))
+        let dir = result.unwrap(host.open_dir(parent, name))
+        let mut db = store.open(tasks, dir, clock, random, market_opening())?
+        let h = store.bind_declaration(mut db, Open, code.callable(member_schema(i)))?
+        let cut = merchant_cut(db, h)?
+        cash += cut.available
+        list.push(mut sources, MerchantSource(name: string.from(name), directory: dir, id: cut.id))
+        list.push(mut cuts, take cut)
+        list.push(mut plans, result.unwrap(store.follower_plan(Directory, market_opening())))
+        store.close(take db)?
+    }
+    let service = store.follower_service(tasks, option.unwrap(store.service_bytes(plans)))?
+    let dest = result.unwrap(host.open_dir(parent, "reconciliation"))
+    let mut db = store.open(tasks, dest, clock, random, market_opening())?
+    let readers = reconciliation(mut db, Migrate, sources, store.follower_owner(service)?, clock)?
+    let until = std.clock.deadline_after_ms(host.mono_ns(clock), 10000)
+    for i in 0u64 .. list.len(readers) {
+        loop {
+            if host.mono_ns(clock) >= until {
+                fail("follower did not reach merchant cut")
+            }
+            let _ = store.project_step(mut db, sources[i].name, store.Limits(rows: 16,
+                byte_limit: 65536)) ?=> |_| Foreign
+            let seen = store.look(store.reader(db, 0)?, store.snapshot(db), None, readers[i], fn(tx,
+                h) -> Result[Option[coordination.rollup.Position], store.Error] {
+                coordination.rollup.position(tx, h)
+            })?
+            if let Seen(store.Seen(value: Ok(Some(pos)), ..)) = seen {
+                if pos.position == cuts[i].at {
+                    break
+                }
+            }
+            host.sleep_until(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 1))
+        }
+    }
+    let seen = store.look(store.reader(db, 0)?, store.snapshot(db), None, store.copy_env(readers),
+        fn(tx, h) -> Result[coordination.rollup.Read[reservation.Row], store.Error] {
+        coordination.rollup.read(tx, h)
+    })?
+    let Seen(store.Seen(value: Ok(Ready(take images)), ..)) = take seen else {
+        return Error(Foreign)
+    }
+    if list.len(images) != 6 {
+        return Error(Foreign)
+    }
+    let mut held = 0u64
+    let mut outgoing = 0u64
+    let mut incoming = 0u64
+    let mut count = 0u64
+    for i in 0u64 .. list.len(images) {
+        let image = view images[i]
+        let direct = view cuts[i]
+        if image.at.position != direct.at || image.at.binding.store != direct.id || map.len(
+            image.rows) != map.len(direct.rows) {
+            return Error(Foreign)
+        }
+        let mut posted = 0u64
+        for (key, row) in image.rows {
+            let Some(original) = map.get(direct.rows, key) else {
+                return Error(Foreign)
+            }
+            if original != row {
+                return Error(Foreign)
+            }
+            if row.state == Prepared && row.terms.side == Debit {
+                held += row.terms.amount
+            }
+            if row.state == Committed {
+                posted += 1
+                if row.terms.side == Debit {
+                    outgoing += row.terms.amount
+                } else {
+                    incoming += row.terms.amount
+                }
+            }
+        }
+        if posted != direct.postings {
+            return Error(Foreign)
+        }
+        count += posted
+    }
+    if cash + held + outgoing - incoming != 90000 {
+        return Error(Foreign)
+    }
+    store.close(take db)?
+    Ok(count)
+}

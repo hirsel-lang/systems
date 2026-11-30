@@ -53,7 +53,8 @@ fn epoch_survives_round_trip() -> Result[(), ()] {
     if let Fenced = stale.packets[list.len(stale.packets) - 1].event {} else {
         fail("returning to the original host revived its first writer")
     }
-    if stale.merchants[0].epoch != 3 || stale.merchants[0].book.posted != 0 {
+    if stale.merchants[0].placement.known_head.pair.epoch != 3 || stale.merchants[0].book.posted !=
+        0 {
         fail("stale debit")
     }
     let current = send_stale_write(take stale, 0, 0, 3, 5)
@@ -69,11 +70,11 @@ fn failover_preserves_every_posting() -> Result[(), ()] {
     let moved = kill_host(take burst, 0)
     for i in 0u64 .. 6u64 {
         let m = moved.merchants[i]
-        if m.host == 0 || m.book.posted != 3 || m.book.balances[0] != 9999 {
+        if m.placement.incumbent_node == 0 || m.book.posted != 3 || m.book.balances[0] != 9999 {
             fail("failover lost a committed transfer")
         }
-        if i % 3 == 0 && (m.epoch != 2 || list.len(m.segments) != 1 || list.len(
-            m.segments[0].rows) != 3) {
+        if i % 3 == 0 && (m.placement.known_head.pair.epoch != 2 || list.len(m.segments) != 1 ||
+            list.len(m.segments[0].rows) != 3) {
             fail("failover lost a batch")
         }
     }
@@ -102,6 +103,108 @@ fn cold_receipts_survive_packing() -> Result[(), ()] {
     if !retried.merchants[4].active || retried.merchants[4].book.posted != 2 || option.unwrap(
         retried.reply).outcome != Posted(0) || !conservation(retried) {
         fail("wake did not recover the cold receipt")
+    }
+    Ok(())
+}
+
+/// bug: a reply lost after a merchant credit can duplicate its posting on checkout takeover.
+/// oracle: the six opening books plus deduplicated held and posted legs at each delivery cut.
+@test
+fn checkout_takeover_and_credit_replay() -> Result[(), ()] {
+    let mut w = init_world(0)
+    submit_split(mut w, 41, 0, 2, 5, 1000, 30, 50)
+    for _ in 0u64 .. 5u64 {
+        w = step_tick(clone(w))
+        if !conservation(w) {
+            fail("prepare conservation")
+        }
+    }
+    if totals(w).held != 1000 || w.merchants[0].book.balances[0] != 9000 {
+        fail("missing prepared debit")
+    }
+    w = submit_transfer(clone(w), 42, 0, 0, 2, 9001)
+    if option.unwrap(w.reply).outcome != Declined(InsufficientFunds) {
+        fail("spent held cash")
+    }
+    w = step_tick(clone(w))
+    if w.orders[0].saved.decision != CommitDecided {
+        fail("missing decision")
+    }
+    w = kill_host(clone(w), 0)
+    w.orders[0].drop_reply = Some((1, Commit))
+    for _ in 0u64 .. 7u64 {
+        w = step_tick(clone(w))
+        if !conservation(w) {
+            fail("settlement conservation")
+        }
+    }
+    submit_split(mut w, 41, 0, 2, 5, 1000, 30, 50)
+    if list.len(w.orders) != 1 || !reservation.order.complete(w.orders[0].saved) ||
+        w.merchants[2].book.balances[1] != 5970 || w.merchants[5].book.balances[2] != 30 {
+        fail("split did not settle")
+    }
+    for i in[0u64, 2u64, 5u64] {
+        if list.len(w.merchants[i].escrow.journal) != 1 {
+            fail("duplicate journal entry")
+        }
+    }
+    Ok(())
+}
+
+/// bug: a late prepare or a replayed void can keep or double-release an aborted debit.
+/// oracle: all three opening balances, zero postings and confirmed voids after each abort.
+@test
+fn split_refusal_and_deadline_refund() -> Result[(), ()] {
+    for deadline in[6u64, 50u64] {
+        let mut w = init_world(0)
+        submit_split(mut w, 41, 0, 2, 5, if deadline == 6 {
+            1000i64
+        } else {
+            10001i64
+        }, 30, deadline)
+        for _ in 0u64 .. 16u64 {
+            w = step_tick(clone(w))
+            if !conservation(w) {
+                fail("abort conservation")
+            }
+        }
+        let reason: reservation.AbortReason = if deadline == 6 {
+            Deadline
+        } else {
+            Refused
+        }
+        if w.orders[0].saved.decision != AbortDecided(reason) || !reservation.order.complete(
+            w.orders[0].saved) || totals(w).in_flight != 0 {
+            fail("incomplete abort")
+        }
+        for m in w.merchants {
+            if !ledger.conserved(m.book) || list.len(m.escrow.journal) != 0 {
+                fail("unrefunded abort")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: a local credit consumes headroom promised to refund a pending debit or settle a credit.
+/// oracle: preflight must preserve both balances and the ordinal on refusal, including on replay.
+@test
+fn local_credit_respects_refund_capacity() -> Result[(), ()] {
+    let mut book = ledger.opening()
+    book.balances[1] = 9223372036854775802i64
+    let req = ledger.Request(request_id: 7, debit: 0, credit: 1, amount: 2)
+    let New(take declined) = ledger.decide_with_holds(mut book, req, None, 4) else {
+        fail("expected new receipt")
+    }
+    if declined.outcome != Declined(InvalidAmount) || book.balances[0] != 10000 ||
+        book.balances[1] != 9223372036854775802i64 || book.posted != 0 {
+        fail("unrepresentable credit changed book")
+    }
+    let Cached(replayed) = ledger.decide_with_holds(mut book, req, Some(clone(declined)), 0) else {
+        fail("refusal was not replayed")
+    }
+    if replayed != declined {
+        fail("refusal receipt changed")
     }
     Ok(())
 }

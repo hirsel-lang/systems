@@ -2,7 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/payment_ledger_core",
     version: "1.0.0",
     charge: ChargeV1,
-    sources: [("ledger.hirsel", "ledger"), ("world.hirsel", "world"), ("browser.hirsel", "browser")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    sources: [("ledger.hirsel", "ledger"), ("fleet.hirsel", "fleet"), ("split.hirsel", "split"), ("world.hirsel", "world"), ("browser.hirsel", "browser")],
+    dependencies: [("fleet_kernel", Toolchain(package: "fleet_kernel", major: 1, authority: [])), ("reservation", Toolchain(package: "reservation", major: 1, authority: [])), ("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(sources: [("laws.hirsel", "world")], grants: [], runs: [])),
 )

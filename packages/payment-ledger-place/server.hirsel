@@ -36,13 +36,193 @@ fn config(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks,
         triggers: None, idle: None)
 }
 
-pub fn main(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, args: Args,
+pub fn main(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, argv: Args,
     process: Process, errors: Stderr) -> Result[(), Exit] waits {
-    runner.main(args, process, errors, tasks, clock, code.describe(register), code.describe(schema),
+    if args.len(argv) > 0 {
+        let role = option.unwrap(args.get(argv, 0))
+        if role == "audit" {
+            let posts = audit_merchants(directory, clock, random, tasks) ?=> |_| Exit(status: 1)
+            return print_reply(errors, posts)
+        }
+        if role == "buyer" && args.len(argv) >= 3 {
+            return buyer_command(directory, net, clock, random, tasks, argv, errors)
+        }
+        if role == "checkout" {
+            return run_checkout(directory, net, clock, random, tasks, argv, process, errors)
+        }
+        for i in 0u32 .. 6u32 {
+            if string.as_bytes(role) == coreledger.split.participant(i) {
+                return run_merchant(directory, net, clock, random, tasks, argv, process, errors, i)
+            }
+        }
+    }
+    runner.main(argv, process, errors, tasks, clock, code.describe(register), code.describe(schema),
         scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
-        let selection = runner.launch_selection(args) ?=> Usage
+        let selection = runner.launch_selection(argv) ?=> Usage
         let place = config(directory, net, clock, random, tasks, take selection, 17700)
         Ok(runner.operate_report(take place, take stop, result.unwrap(runner.status_root()), None,
+            errors) ?=> Start)
+    })
+}
+
+fn http_config() -> std.http.Config {
+    let (budget_log, _) = provide.stderr(bytes 0, None)
+    std.http.Config(ingress: list.new(), sockets_max: 2u64, http_max: 2u64, upgrades_max: 0u64,
+        conns_max: 2u64, ip_sockets_max: 2u64, refuse_max: 1u64, refuse_ms: 1000u64,
+        inbox_cap: 8u64, head_max: 8192u64, fields_max: 64u64, pipeline_max: 8192u64,
+        body_inline: 16384u64, body_max: 16384, out_cap: 1024u64, handler_bytes: 1048576u64,
+        budget_log, first_head_ms: 1000u64, idle_ms: 2000u64, head_ms: 1000u64, body_ms: 1000u64,
+        handler_ms: 2000u64, write_ms: 1000u64, drain_ms: 100u64, linger_ms: 5u64,
+        drain_max: 1024u64, streams_max: 0u64, state_max: 0u64, reads_max: 1u64, heartbeat_ms: 0u64,
+        lease: std.stream.DEFAULT_LEASE)
+}
+
+fn schema_m0(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 0)
+}
+
+fn schema_m1(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 1)
+}
+
+fn schema_m2(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 2)
+}
+
+fn schema_m3(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 3)
+}
+
+fn schema_m4(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 4)
+}
+
+fn schema_m5(mut d: store.Declare) -> Result[Tables, store.Error] {
+    participant_schema(mut d, 5)
+}
+
+fn member_schema(i: u32) -> StaticFn[fn(mut store.Declare) -> Result[Tables, store.Error]] {
+    match i {
+        0 => code.describe(schema_m0),
+        1 => code.describe(schema_m1),
+        2 => code.describe(schema_m2),
+        3 => code.describe(schema_m3),
+        4 => code.describe(schema_m4),
+        _ => code.describe(schema_m5),
+    }
+}
+
+fn mint_merchant(seed: MerchantGrant, _tables: Tables, _input: ()) -> Result[MerchantGrant,
+    Capacity] {
+    Ok(MerchantGrant(jwt: jwtbind.share(seed.jwt), identity: clone(seed.identity)))
+}
+
+fn jwt_caller(g: MerchantGrant, supplied: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+    jwtbind.bind(g.jwt, supplied)
+}
+
+fn run_merchant(dir: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, argv: Args,
+    process: Process, errors: Stderr, i: u32) -> Result[(), Exit] waits {
+    let identity = coreledger.split.participant(i)
+    let audience = result.unwrap(string.from_utf8(clone(identity)))
+    let keys = std.file.read_string_bounded(dir, "public.jwks", 16384) ?=> |_| Exit(status: 2)
+    let authority = jwtbind.verifier(jwtbind.issuer_defaults("payment-ledger", take audience, 9,
+        std.jwt.allow(EdDsa)), Static(take keys), net, System, clock, random, tasks) ?=> |_| Exit(
+        status: 2)
+    let schema_fn = member_schema(i)
+    runner.main(argv, process, errors, tasks, clock, code.describe(merchant_register), schema_fn,
+        scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+        let addr = Addr(ip: V4(0x7f000001u32), port: int.narrow(17701u32 + i))
+        let (take listener, _) = host.listen(net, addr, 8) ?=> |e| Start(Listen(e))
+        let http = http_config()
+        let (take front, take owner) = result.unwrap(runner.local_http_front(take listener, tasks,
+            clock, http, runner.FrontFunding(frame_limit: 16384, group_bytes: 4194304,
+            reader_bytes: 262144, writer_bytes: 131072, service_bytes: 262144)))
+        let mint = runner.Mint(seed: MerchantGrant(jwt: jwtbind.grant(authority), identity: clone(
+            identity)), mint: mint_merchant, mint_bytes: 524288, mint_steps: runner.DEFAULT_STEPS)
+        let grants = runner.HttpGrants(check: runner.wire(code.describe(jwt_caller), 524288,
+            runner.DEFAULT_STEPS), bind: take mint, claim: Some(runner.Mint(seed: MerchantGrant(
+            jwt: jwtbind.grant(authority), identity: clone(identity)), mint: mint_merchant,
+            mint_bytes: 524288, mint_steps: runner.DEFAULT_STEPS)))
+        let cfg = runner.HttpPlaceConfig(backing: runner.disk_backing(dir),
+            options: market_opening(), selection: runner.launch_selection(argv) ?=> Usage,
+            place: code.describe(merchant_register), schema: schema_fn, on_migrate: None,
+            front: take front, raw: std.router.builder(), managed: list.new(), http: take http,
+            relay: runner.RelayConfig(http_max: 2, sends_max: 2, positions_max: 2, arg_max: 262144),
+            grants: Some(take grants), triggers: None, clock, tasks, random, n_place: PLACE_BYTES,
+            allowances: runner.HttpAllowances(publisher_bytes: Some(8388608), server_bytes: Some(
+            67108864), state_bytes: Some(16777216), request_bytes: Some(1048576), frame_bytes: Some(
+            65536), stream_queue: Some(4)))
+        let ended = runner.operate_http(take cfg, take stop)
+        let _ = take owner
+        match take ended {
+            Ok(()) => Ok(Stopped(None)),
+            Error(PlaceStart(take e)) => Error(Start(take e)),
+            Error(_) => Error(Usage(Exit(status: 1)))
+        }
+    })
+}
+
+fn checkout_caller(g: CheckoutGrant, credential: Bytes) -> Result[runner.BoundCaller,
+    runner.BindRefusal] {
+    let Buyer(expected) = view g else {
+        return Error(Rejected)
+    }
+    let verified = ledger_caller((), credential)?
+    if verified.caller != expected {
+        return Error(Rejected)
+    }
+    Ok(take verified)
+}
+
+fn buyer_mint(s: MarketRoutes, _h: CheckoutTables, _input: ()) -> Result[CheckoutGrant, Capacity] {
+    Ok(Buyer(clone(s.buyer)))
+}
+
+fn grant_routes(s: MarketRoutes) -> MarketRoutes {
+    let mut tokens: List[Secret] = list.new()
+    for token in s.tokens {
+        list.push(mut tokens, secret.share(token))
+    }
+    MarketRoutes(clock: s.clock, net: s.net, tasks: s.tasks, buyer: clone(s.buyer), tokens: take tokens)
+}
+
+fn delivery_mint(s: MarketRoutes, _h: CheckoutTables, ctx: runner.TriggerContext) -> Result[
+    CheckoutGrant, Capacity] {
+    Ok(Delivery(runner.share_trigger_context(ctx), grant_routes(s)))
+}
+
+fn run_checkout(dir: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, argv: Args,
+    process: Process, errors: Stderr) -> Result[(), Exit] waits {
+    let mut tokens: List[Secret] = list.new()
+    for i in 0u64 .. 6u64 {
+        let mut file = string.from("token-M")
+        string.push_u64(mut file, i)
+        let token = std.file.read_bounded(dir, file, 8192) ?=> |_| Exit(status: 2)
+        list.push(mut tokens, secret.seal(take token, "tls_send(127.0.0.1)") ?=> |_| Exit(
+            status: 2))
+    }
+    let key = std.file.read_bounded(dir, "buyer.key", 16) ?=> |_| Exit(status: 2)
+    let verified = ledger_caller((), key) ?=> |_| Exit(status: 2)
+    let routes = MarketRoutes(clock, net, tasks, buyer: clone(verified.caller), tokens: take tokens)
+    runner.main(argv, process, errors, tasks, clock, code.describe(checkout_register),
+        code.describe(checkout_schema), scoped fn(take stop: Receiver[()]) -> Result[runner.Ended,
+        runner.MainError] waits {
+        let grants = runner.Grants(attempt: Some(runner.Mint(seed: grant_routes(routes),
+            mint: delivery_mint, mint_bytes: 65536, mint_steps: runner.DEFAULT_STEPS)), call: None,
+            claim: None, bind: Some(runner.Mint(seed: grant_routes(routes), mint: buyer_mint,
+            mint_bytes: 65536, mint_steps: runner.DEFAULT_STEPS)))
+        let cfg = runner.PlaceConfig(backing: runner.disk_backing(dir),
+            sizes: store.default_settings(), selection: runner.launch_selection(argv) ?=> Usage,
+            place: code.describe(checkout_register), n_place: PLACE_BYTES, on_migrate: None,
+            schema: code.describe(checkout_schema), session: runner.wire_defaults(65536,
+            std.http_origin.native_origin()), max_sessions: 8, proxies: list.new(),
+            publisher_bytes: Some(8388608), listen: Tcp(Addr(ip: V4(0x7f000001u32), port: 17707)),
+            net, tasks, clock, random, stop: runner.Stop(lag_ms: 0, grace_ms: 1000), wire: Some(
+            runner.wire(code.describe(checkout_caller), 4096, 65536)), grants: Some(take grants),
+            triggers: Some(runner.TriggerConfig(entries: worker_entries(), author: store.Caller(
+            issuer: 0, subject: b"supervisor"))), idle: None)
+        Ok(runner.operate_report(take cfg, take stop, result.unwrap(runner.status_root()), None,
             errors) ?=> Start)
     })
 }

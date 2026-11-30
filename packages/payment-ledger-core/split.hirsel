@@ -1,0 +1,134 @@
+pub const LIMIT: u64 = 9223372036854775807
+
+pub type Escrow: codec + send {
+    rows: List[reservation.Row],
+    journal: List[reservation.Receipt]
+}
+
+pub fn empty() -> Escrow {
+    Escrow(rows: list.new(), journal: list.new())
+}
+
+pub type Order: codec {
+    saved: reservation.order.Order,
+    awaiting: Option[reservation.Receipt],
+    drop_reply: Option[(u32, reservation.Phase)]
+}
+
+pub fn participant(index: u32) -> Bytes {
+    let mut name = string.from("M")
+    string.push_u64(mut name, int.widen(index))
+    string.into_bytes(take name)
+}
+
+pub fn shard(name: Bytes) -> Option[u32] {
+    for i in 0u32 .. 6u32 {
+        if name == participant(i) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+pub fn resource_name(i: u32) -> Bytes {
+    match i {
+        0 => b"cash",
+        1 => b"clearing",
+        _ => b"reserve"
+    }
+}
+
+pub fn account_index(key: Bytes) -> Option[u32] {
+    for i in 0u32 .. 3u32 {
+        if key == resource_name(i) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+pub fn routes() -> List[reservation.order.Route] {
+    let mut out: List[reservation.order.Route] = list.new()
+    for m in 0u32 .. 6u32 {
+        for a in 0u32 .. 3u32 {
+            list.push(mut out, reservation.order.Route(participant: participant(m),
+                resource_key: resource_name(a), unit: b"minor"))
+        }
+    }
+    take out
+}
+
+pub fn plan(id: u64, source: u32, merchant: u32, platform: u32, gross: i64, fee: i64,
+    expires_at: u64) -> Result[reservation.order.Plan, ()] {
+    if id == 0 || gross <= fee || fee <= 0 || source >= 6 || merchant >= 6 || platform >= 6 ||
+        source == merchant || merchant == platform || source == platform {
+        return Error(())
+    }
+    let mut legs: List[reservation.Terms] = list.new()
+    let shards =[source, merchant, platform]
+    let amounts =[gross, gross - fee, fee]
+    for i in 0u64 .. 3u64 {
+        list.push(mut legs, reservation.Terms(id: reservation.ReservationId(
+            coordinator: b"checkout", order_id: id, leg: int.narrow(i)), participant: participant(
+            shards[i]), resource_key: resource_name(int.narrow(i)), unit: b"minor", side: if i ==
+            0 {
+            Debit
+        } else {
+            Credit
+        }, amount: int.narrow(amounts[i]), expires_at))
+    }
+    let mut request: Bytes = list.new()
+    list.put_word_be(mut request, id)
+    Ok(reservation.order.Plan(coordinator: b"checkout", order_id: id, request_id: take request,
+        expires_at, legs: take legs))
+}
+
+pub fn account(book: ledger.Book, escrow: Escrow, i: u32) -> reservation.Account {
+    let mut a = reservation.Account(available: int.narrow(book.balances[int.widen(i)]),
+        pending_debits: 0, pending_credits: 0, limit: LIMIT)
+    for row in escrow.rows {
+        if row.terms.resource_key == resource_name(i) && row.state == Prepared {
+            if row.terms.side == Debit {
+                a.pending_debits += row.terms.amount
+            } else {
+                a.pending_credits += row.terms.amount
+            }
+        }
+    }
+    a
+}
+
+pub fn row_index(escrow: Escrow, id: reservation.ReservationId) -> Option[u64] {
+    for i in 0u64 .. list.len(escrow.rows) {
+        if escrow.rows[i].terms.id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+pub fn apply(mut book: ledger.Book, mut escrow: Escrow, work: reservation.order.Work, now: u64) ->
+    reservation.Receipt {
+    let i = option.unwrap(account_index(work.terms.resource_key))
+    let pos = row_index(escrow, work.terms.id)
+    let prior: Option[reservation.Row] = match pos {
+        Some(j) => Some(clone(escrow.rows[j])),
+        None => None
+    }
+    match result.unwrap(reservation.transition(account(book, escrow, i), prior, work.terms,
+        work.phase, now)) {
+        Replay(take receipt) => take receipt,
+        Apply(next, take row, take receipt) => {
+            book.balances[int.widen(i)] = int.narrow(next.available)
+            if let Some(j) = pos {
+                escrow.rows[j] = take row
+            } else {
+                list.push(mut escrow.rows, take row)
+            }
+            if receipt.outcome == Posted {
+                list.push(mut escrow.journal, clone(receipt))
+            }
+            take receipt
+        }
+    }
+}

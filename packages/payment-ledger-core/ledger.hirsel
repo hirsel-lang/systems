@@ -62,6 +62,10 @@ pub fn decide(mut book: Book, request: Request, previous: Option[Receipt]) -> De
     } else if request.amount > book.balances[debit] {
         Declined(InsufficientFunds)
     } else {
+        let capacity: u64 = int.narrow(9223372036854775807i64 - book.balances[credit])
+        if (int.narrow(request.amount) : u64) > capacity {
+            return New(Receipt(request: clone(request), outcome: Declined(InvalidAmount)))
+        }
         book.balances[debit] -= request.amount
         book.balances[credit] += request.amount
         let ordinal = book.posted
@@ -69,4 +73,25 @@ pub fn decide(mut book: Book, request: Request, previous: Option[Receipt]) -> De
         Posted(ordinal)
     }
     New(Receipt(request: clone(request), outcome: take outcome))
+}
+
+// Only a successful new posting can consume headroom promised to a reservation.
+pub fn decide_with_holds(mut book: Book, request: Request, previous: Option[Receipt],
+    credit_reserved: u64) -> Decision {
+    if credit_reserved == 0 {
+        return decide(mut book, request, previous)
+    }
+    let mut proposed: Book = clone(book)
+    let decision = decide(mut proposed, request, previous)
+    if let New(r) = view decision {
+        if let Posted(_) = r.outcome {
+            let room: u64 = int.narrow(9223372036854775807i64 - proposed.balances[int.widen(
+                request.credit)])
+            if room < credit_reserved {
+                return New(Receipt(request: clone(request), outcome: Declined(InvalidAmount)))
+            }
+            book = take proposed
+        }
+    }
+    take decision
 }
