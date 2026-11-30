@@ -54,10 +54,17 @@ fn stop_place(take server: Serving) waits {
     let _ = result.unwrap(result.unwrap(task.join(take running)))
 }
 
-fn connect(address: Addr, clock: Clock, random: Random, net: Net) -> runner.client.Client waits {
+fn connect(address: Addr, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
+    runner.client.Client waits {
     let keys = result.unwrap(runner.client.entry_keys(code.describe(register)))
-    result.unwrap(runner.client.client_at(net, clock, random, keys, std.wsock.defaults(), address,
-        string.as_bytes("127.0.0.1"), Some(runner.ingress.credential(random)), None, 5000u64))
+    let mut token: Bytes = list.with_capacity(16u64)
+    host.random(random, mut token)
+    let source: runner.credential.Credential = Provider(fn() -> Option[Bytes] {
+        Some(clone(token))
+    })
+    result.unwrap(runner.client.client_at(tasks, net, clock, random, keys, std.wsock.defaults(
+        std.http_origin.native_origin()), address, string.as_bytes("127.0.0.1"), take source, None,
+        5000u64))
 }
 
 fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Receipt, u64) waits {
@@ -71,23 +78,22 @@ fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Rec
     (take receipt, version)
 }
 
-fn subscribe_statement(mut client: runner.client.Client) -> u32 waits {
-    let slots = result.unwrap(runner.table_slot("statement", code.describe(statement_slot)))
+fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscription[Book] waits {
+    let slots = result.unwrap(statement_slots())
     result.unwrap(runner.client.subscribe(mut client, runner.client.query_entry(code.describe(
         statement), take slots), (), 5000))
 }
 
-fn expect_statement(mut client: runner.client.Client, sub: u32, version: u64,
-    receipt: Receipt) waits {
+fn expect_statement(mut client: runner.client.Client, sub: runner.client.Subscription[Book],
+    version: u64, receipt: Receipt) waits {
     let seen = result.unwrap(runner.client.seen_at(mut client, sub, version, 5000))
     if list.len(seen.rows) != 1 {
-        fail("subscription did not deliver exactly one statement")
+        fail("subscription did not deliver exactly one journal posting")
     }
     let data: Bytes = option.unwrap(clone(seen.rows[0].value))
-    let row: Statement = result.unwrap(std.codec.decode(std.codec.of(), data))
-    if !coreledger.ledger.conserved(row.book) || row.book.posted != 1 || row.book.balances[0] !=
-        9750 || row.book.balances[2] != 250 || list.len(row.recent) != 1 || row.recent[0] !=
-        receipt {
+    let posting: Receipt = result.unwrap(std.codec.decode(std.codec.of(), data))
+    if !coreledger.ledger.conserved(seen.value) || seen.value.posted != 1 ||
+        seen.value.balances[0] != 9750 || seen.value.balances[2] != 250 || posting != receipt {
         fail("published balances or journal differ from the acknowledged receipt")
     }
 }
@@ -98,10 +104,12 @@ fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, 
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let first = start_place(dir, clock, random, tasks, net)
-    let mut client = connect(first.address, clock, random, net)
+    let mut client = connect(first.address, clock, random, tasks, net)
     let sub = subscribe_statement(mut client)
     let initial = result.unwrap(runner.client.seen_at(mut client, sub, 0, 5000))
-    if list.len(initial.rows) != 1 {
+    if list.len(initial.rows) != 0 || initial.value.posted != 0 || list.len(
+        initial.value.balances) != 3 || initial.value.balances[0] != 10000 ||
+        initial.value.balances[1] != 5000 || initial.value.balances[2] != 0 {
         fail("the new subscriber did not see opening balances")
     }
     let (receipt, version) = call_transfer(mut client, 41, 250)
@@ -119,13 +127,33 @@ fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, 
     let _ = task.cancel_join(take running)
     drop(take held)
     let second = start_place(dir, clock, random, tasks, net)
-    let mut again = connect(second.address, clock, random, net)
+    let mut again = connect(second.address, clock, random, tasks, net)
     let (replayed, after) = call_transfer(mut again, 41, 250)
     if replayed != receipt {
         fail("retry changed its receipt across reopen")
     }
     let new_sub = subscribe_statement(mut again)
     expect_statement(mut again, new_sub, after, receipt)
+    let mut last = after
+    for id in 0u64 .. 8u64 {
+        let (posted, at) = call_transfer(mut again, 50u64 + id, 1i64)
+        if posted.outcome != Posted(id + 1u64) {
+            fail("unexpected journal ordinal after reopen")
+        }
+        last = at
+    }
+    let recent = result.unwrap(runner.client.seen_at(mut again, new_sub, last, 5000))
+    if recent.value.posted != 9 || list.len(recent.rows) != 8 || recent.value.balances[0] != 9742 ||
+        recent.value.balances[2] != 258 {
+        fail("the statement did not advance its eight-posting window")
+    }
+    for i in 0u64 .. 8u64 {
+        let data: Bytes = option.unwrap(clone(recent.rows[i].value))
+        let r: Receipt = result.unwrap(std.codec.decode(std.codec.of(), data))
+        if r.request.request_id != 50u64 + i || r.outcome != Posted(i + 1u64) {
+            fail("the statement journal is out of order")
+        }
+    }
     runner.client.close(take again)
     stop_place(take second)
     result.unwrap(std.dir.remove_all(parent, name))

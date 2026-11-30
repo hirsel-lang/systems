@@ -14,9 +14,9 @@ hirsel build packages/payment-ledger-place -o build/payment-ledger
 (cd ledger-data && exec ../build/payment-ledger)
 ```
 
-The server listens on `127.0.0.1:17700`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses the loopback ingress binding. It accepts payment instructions from local clients that can reach it.
+The server listens on `127.0.0.1:17700`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses an application binding that accepts a 16-byte credential. It accepts payment instructions from local clients that can reach it.
 
-The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Accounts are numbered 0 (cash), 1 (clearing), and 2 (reserve). The first posting has journal ordinal zero. The `main.statement` subscription publishes balances and the eight most recent postings, oldest first. The SeqTable retains the complete journal. Generate a client for the built executable with `hirsel sdk ts build/payment-ledger --output build/place-client --set place.n_place=16777216`.
+The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Accounts are numbered 0 (cash), 1 (clearing), and 2 (reserve). The first posting has journal ordinal zero. The `main.statement` subscription returns the book balances and posting count as its query value. Its `journal` slot publishes up to eight recent receipts from the journal SeqTable in ascending posting order. The SeqTable retains the complete journal. Generate a client for the built executable with `hirsel sdk ts build/payment-ledger --output build/place-client --set place.n_place=16777216`.
 
 [Place and schema](packages/payment-ledger-place/place.hirsel) · [Server configuration](packages/payment-ledger-place/server.hirsel)
 

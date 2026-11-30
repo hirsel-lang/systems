@@ -1,14 +1,39 @@
 const PLACE_BYTES: u64 = 16777216
 
+fn ledger_caller(_seed: (), supplied: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+    if list.len(supplied) != 16u64 {
+        return Error(Rejected)
+    }
+    let tag = string.as_bytes("hirsel.example.credential.v1")
+    let mut hash = std.sha256.start()
+    std.sha256.add(mut hash, tag, 0u64, list.len(tag))
+    std.sha256.add(mut hash, supplied, 0u64, list.len(supplied))
+    let digest = std.sha256.finish(hash)
+    let mut subject: Bytes = list.with_capacity(16u64)
+    for i in 0u64 .. 16u64 {
+        list.push(mut subject, digest[i])
+    }
+    Ok(runner.BoundCaller(caller: store.Caller(issuer: 2u8, subject: take subject),
+        expires_at_ms: None))
+}
+
+fn ledger_bind_mint(_seed: (), _handles: Tables, _input: ()) -> Result[(), Capacity] {
+    Ok(())
+}
+
 fn config(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks,
     take selection: runner.Selection, port: u16) -> runner.PlaceConfig[(), Tables, ()] {
-    runner.PlaceConfig(backing: Disk(directory), sizes: store.default_settings(),
+    let bind = runner.Mint(seed: (), mint: ledger_bind_mint, mint_bytes: 4096u64,
+        mint_steps: runner.DEFAULT_STEPS)
+    runner.PlaceConfig(backing: runner.disk_backing(directory), sizes: store.default_settings(),
         selection: take selection, place: code.describe(register), n_place: PLACE_BYTES,
-        on_migrate: None, schema: code.describe(schema), session: runner.wire_defaults(65536u64),
-        max_sessions: 8, proxies: list.new(), publisher_bytes: Some(8388608u64), listen: Tcp(Addr(
-        ip: V4(0x7f000001u32), port: port)), net: net, tasks: tasks, clock: clock, random: random,
-        stop: runner.Stop(lag_ms: 0, grace_ms: 1000), wire: Some(runner.ingress.binding()),
-        grants: Some(runner.ingress.bind_grants()), triggers: None, idle: None)
+        on_migrate: None, schema: code.describe(schema), session: runner.wire_defaults(65536u64,
+        std.http_origin.native_origin()), max_sessions: 8, proxies: list.new(),
+        publisher_bytes: Some(8388608u64), listen: Tcp(Addr(ip: V4(0x7f000001u32), port: port)),
+        net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(lag_ms: 0,
+        grace_ms: 1000), wire: Some(runner.wire(code.describe(ledger_caller), 4096u64, 65536u64)),
+        grants: Some(runner.Grants(attempt: None, call: None, claim: None, bind: Some(take bind))),
+        triggers: None, idle: None)
 }
 
 pub fn main(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, args: Args,
