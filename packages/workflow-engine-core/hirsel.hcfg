@@ -1,0 +1,14 @@
+pkg_v1.Package(
+    name: "hirsel.ai/workflow_engine_core",
+    version: "1.0.0",
+    charge: ChargeV1,
+    sources: [("order.hirsel","fulfillment"), ("world.hirsel","world"), ("audit.hirsel","checker"), ("browser.hirsel","browser")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("reservation", Toolchain(package: "reservation", major: 1, authority: [])),
+    ],
+    compute_exports: Some(["browser.init_world", "browser.step_tick", "browser.crash_psp",
+        "browser.poison_analytics", "browser.redrive_analytics", "browser.deliver_stale_webhook",
+        "browser.burst_six", "browser.change_payload_on_replay", "browser.stage_view", "browser.audit"]),
+    tests: Some(Tests(sources: [("laws.hirsel","laws"), ("schedules.hirsel","schedules")], grants: [], runs: [], root_limit: Some(134217728))),
+)

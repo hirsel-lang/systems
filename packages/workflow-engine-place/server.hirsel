@@ -1,0 +1,213 @@
+type Status: codec + send = Queued | Running | InDoubt | Held | Completed | CompletedWithDLQ
+
+fn business_status(j: Job, hold: Option[runner.triggers.Hold], run: Option[
+    runner.triggers.Terminal], targets: List[coordination.delivery.Row], partner: Option[
+    coordination.outbox.State]) -> Status {
+    if let Some(InDoubt(..)) = hold {
+        return InDoubt
+    }
+    if let Some(_) = view hold {
+        return Held
+    }
+    if j.phase == Expired {
+        return Held
+    }
+    if j.phase == Queued {
+        return Queued
+    }
+    if j.phase == Reconcile {
+        return if j.probes >= 3 {
+            Held
+        } else {
+            InDoubt
+        }
+    }
+    if j.charge == None {
+        if let Some(_) = view run {
+            return Held
+        }
+        return Running
+    }
+    if j.phase == Approved && list.len(targets) != 3 {
+        return Held
+    }
+    let Some(p) = view partner else {
+        return Held
+    }
+    if p.drain != None {
+        return Running
+    }
+    let mut dead = false
+    for row in targets {
+        match row.disposition {
+            Open => return Running,
+            Dead(_) => {
+                dead = true
+            },
+            Confirmed(_) => (),
+            Superseded => return Held
+        }
+    }
+    if dead {
+        CompletedWithDLQ
+    } else {
+        Completed
+    }
+}
+
+type Inspection: codec {
+    status: Status,
+    job: Job,
+    quota: reservation.quota.Pool,
+    hold: Option[runner.triggers.Hold],
+    outcome: Option[runner.triggers.Terminal],
+    targets: List[coordination.delivery.Row],
+    partner: Option[coordination.outbox.State]
+}
+
+fn inspect_order(mut tx: store.Tx, h: Tables, c: runner.Caller, take id: u64) -> Result[Inspection,
+    ()] {
+    if !operator(c) {
+        return Error(())
+    }
+    let Some(j) = store.fetch(tx, h.jobs, id) ?=> |_| () else {
+        return Error(())
+    }
+    let mut hold: Option[runner.triggers.Hold] = None
+    let mut outcome: Option[runner.triggers.Terminal] = None
+    if let Some(run) = j.run {
+        if let Some(p) = runner.triggers.fetch_pending(tx, h.triggers, run) ?=> |_| () {
+            hold = runner.triggers.parked_by(p)
+        }
+        outcome = runner.triggers.fetch_outcome(tx, h.triggers, run) ?=> |_| ()
+    }
+    let mut targets: List[coordination.delivery.Row] = list.new()
+    for name in[b"warehouse", b"receipt_email", b"analytics"] {
+        if let Some(take row) = coordination.fanout.target_status(tx, h.workers, c.subject,
+            workflow_engine_core.fulfillment.encode(id), name) ?=> |_| () {
+            list.push(mut targets, take row)
+        }
+    }
+    let partner = coordination.outbox.state(tx, h.outbox, c.subject,
+        workflow_engine_core.fulfillment.encode(id)) ?=> |_| ()
+    Ok(Inspection(status: business_status(j, hold, outcome, targets, partner), job: clone(j),
+        quota: get_queue(tx, h).pool, hold: take hold, outcome: take outcome, targets: take targets,
+        partner: take partner))
+}
+
+fn register(mut reg: runner.Registry[Grant, Tables]) -> Result[(), runner.RegisterError] {
+    coordination.delivery.register(mut reg, fn(h: Tables) -> runner.triggers.Tables {
+        clone(h.triggers)
+    }, fn(h: Tables) -> runner.steps.Tables {
+        clone(h.steps)
+    }, fn(h: Tables) -> Tables {
+        clone(h)
+    }, code.describe(deliver), code.describe(supervise), code.describe(delivered), 1048576,
+        runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut reg, code.describe(fold), fn(h: Tables) ->
+        runner.steps.Tables {
+        clone(h.steps)
+    }, fn(h: Tables) -> Tables {
+        clone(h)
+    }, 1048576, runner.DEFAULT_STEPS)?
+    runner.granted(mut reg, code.describe(charge), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(submit), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(redrive), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(recover), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(probe), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(confirm), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(dispatch), 1048576, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut reg, code.describe(inspect_order), 1048576, runner.DEFAULT_STEPS)
+}
+
+fn mint(i: Inputs, h: Tables, ctx: runner.TriggerContext) -> Result[Grant, Capacity] {
+    Ok(Worker(runner.share_trigger_context(ctx), clone(h), Inputs(net: i.net, clock: i.clock,
+        tasks: i.tasks, pem: clone(i.pem), bearer: clone(i.bearer), fixture: clone(i.fixture),
+        operator_key: list.new())))
+}
+
+fn bind(i: Inputs, _h: Tables, _arg: ()) -> Result[Grant, Capacity] {
+    Ok(Bind(clone(i.operator_key)))
+}
+
+fn caller(g: Grant, supplied: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+    let Bind(key) = view g else {
+        return Error(Rejected)
+    }
+    if list.len(key) < 16 || supplied != key {
+        return Error(Rejected)
+    }
+    Ok(runner.BoundCaller(caller: store.Caller(issuer: 2, subject: b"fulfillment"),
+        expires_at_ms: None))
+}
+
+fn read(dir: Dir, name: String, max: u64) -> Result[Bytes, Exit] waits {
+    let problem = Exit(status: 2u8)
+    let mut f = host.open(dir, name, Read) ?=> |_| problem
+    let mut data: Bytes = list.with_capacity(max + 1)
+    while list.len(data) <= max {
+        if (host.read(mut f, mut data) ?=> |_| problem) == 0 {
+            break
+        }
+    }
+    if list.len(data) == 0 || list.len(data) > max {
+        return Error(problem)
+    }
+    Ok(take data)
+}
+
+pub fn main(directory: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, argv: Args,
+    process: Process, errors: Stderr) -> Result[(), Exit] waits {
+    runner.main(argv, process, errors, tasks, clock, code.describe(register), code.describe(schema),
+        scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+        if let Some(name) = args.get(argv, 0) {
+            if let Some(local) = std.string.strip_prefix(name, "--fixture-receiver=") {
+                let port: u16 = match local {
+                    "psp" => 17743,
+                    "warehouse" => 17744,
+                    "receipt_email" => 17745,
+                    "analytics" => 17746,
+                    "partner" => 17747,
+                    _ => return Error(Usage(Exit(status: 2)))
+                }
+                return receiver.launch(directory, net, clock, random, tasks, take stop, read(
+                    directory, "fixture-bearer", 256) ?=> Usage, string.as_bytes(local), port)
+            }
+        }
+        let pem = read(directory, "fixture-ca.pem", 16384) ?=> Usage
+        let bearer = read(directory, "fixture-bearer", 256) ?=> Usage
+        let key = read(directory, "operator-key", 256) ?=> Usage
+        let mut mode: FixtureMode = Normal
+        for ix in 0u64 .. args.len(argv) {
+            let flag = option.unwrap(args.get(argv, ix))
+            if flag == "--fixture-verify-resend" {
+                mode = VerifyResend
+            }
+            if flag == "--fixture-stop-after-journal" {
+                mode = StopAfterJournal
+            }
+            if flag == "--fixture-change-on-reentry" {
+                mode = ChangeOnReentry
+            }
+        }
+        let seed = Inputs(net, clock, tasks, pem: clone(pem), bearer: clone(bearer),
+            fixture: take mode, operator_key: list.new())
+        let binding = Inputs(net, clock, tasks, pem: list.new(), bearer: list.new(),
+            fixture: Normal, operator_key: clone(key))
+        let cfg = runner.PlaceConfig(backing: runner.disk_backing(directory),
+            sizes: store.default_settings(), selection: runner.launch_selection(argv) ?=> Usage,
+            place: code.describe(register), n_place: 16777216, on_migrate: None,
+            schema: code.describe(schema), session: runner.wire_defaults(1048576,
+            std.http_origin.native_origin()), max_sessions: runner.WIRE_OWNER_LIMIT,
+            proxies: list.new(), publisher_bytes: Some(67108864), listen: Tcp(Addr(ip: V4(
+            0x7f000001u32), port: 17741u16)), net, tasks, clock, random, stop: runner.Stop(
+            lag_ms: 0, grace_ms: 1000), wire: Some(runner.wire(code.describe(caller), 4096, 65536)),
+            grants: Some(runner.Grants(attempt: Some(runner.Mint(seed: take seed, mint: mint,
+            mint_bytes: 131072, mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None,
+            bind: Some(runner.Mint(seed: take binding, mint: bind, mint_bytes: 8192,
+            mint_steps: runner.DEFAULT_STEPS)))), triggers: Some(runner.TriggerConfig(
+            entries: entries(), author: store.Caller(issuer: 0, subject: b"workflow"))), idle: None)
+        Ok(runner.operate_report(take cfg, take stop, result.unwrap(runner.status_root()), None,
+            errors) ?=> Start)
+    })
+}

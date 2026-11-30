@@ -1,0 +1,322 @@
+pub type Audit: codec {
+    zero_duplicate_effects: bool,
+    quota_conservation: bool,
+    monotone_partner_versions: bool,
+    no_lost_obligations: bool,
+    checked_cut: u64,
+    duplicates: u64,
+    held_terms: u64,
+    active_terms: u64,
+    admission_count: u64,
+    state_count: u64,
+    first_failure: Option[world.Failure]
+}
+
+fn violation(mut a: Audit, j: u64, key: String, expected: String, actual: String) {
+    if a.first_failure == None {
+        a.first_failure = Some(world.Failure(tick: a.checked_cut, job: j, key: string.from(key),
+            expected: string.from(expected), observed: string.from(actual)))
+    }
+}
+
+fn versions(p: world.Partner) -> bool {
+    let mut prior: Option[world.Pair] = None
+    for cmp in p.comparisons {
+        if prior != cmp.before {
+            return false
+        }
+        if let Some(old) = cmp.before {
+            if cmp.sent.version <= old.version && cmp.after != cmp.before {
+                return false
+            }
+            if cmp.sent.version > old.version && cmp.after != Some(clone(cmp.sent)) {
+                return false
+            }
+        } else if cmp.after != Some(clone(cmp.sent)) {
+            return false
+        }
+        prior = clone(cmp.after)
+    }
+    if prior != p.sink {
+        return false
+    }
+    let mut previous = 0u64
+    for pair in p.writes {
+        if pair.version <= previous {
+            return false
+        }
+        let mut found = false
+        for s in p.staged {
+            if s == pair {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+        previous = pair.version
+    }
+    let n = list.len(p.writes)
+    if n == 0 {
+        if p.sink != None {
+            return false
+        }
+    } else if p.sink != Some(clone(p.writes[n - 1])) {
+        return false
+    }
+    if list.len(p.staged) != p.high_water || p.high_water == 0 {
+        return false
+    }
+    let latest: world.Pair = clone(p.staged[p.high_water - 1])
+    if let Some(work) = p.pending {
+        return work == latest && p.drain
+    }
+    p.sink == Some(take latest) && !p.drain
+}
+
+fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
+    let mut admissions = 0u64
+    for r in w.admissions {
+        if r.terms == j.terms && r.ordinal == j.ordinal {
+            admissions += 1
+        }
+    }
+    let mut jobs = 0u64
+    for other in w.jobs {
+        if other.id == j.id {
+            jobs += 1
+        }
+    }
+    if admissions != 1 || jobs != 1 || j.id != j.terms.job {
+        return false
+    }
+    let mut queued = 0u64
+    for id in w.queue {
+        if id == j.id {
+            queued += 1
+        }
+    }
+    let mut runs = 0u64
+    for id in w.runs {
+        if j.step_id == Some(clone(id)) {
+            runs += 1
+        }
+    }
+    if queued != (if j.work == Dispatch {
+        1u64
+    } else {
+        0u64
+    }) {
+        return false
+    }
+    if runs != (if j.step_id != None && j.terminal_outcome == None {
+        1u64
+    } else {
+        0u64
+    }) {
+        return false
+    }
+    if j.partner.pending != None && !j.partner.drain {
+        return false
+    }
+    if j.work == Dispatch {
+        return j.slot == None && j.step_id == None && j.journal == Empty
+    }
+    if j.work == Confirm {
+        return held && j.step_id == None && j.journal == Empty
+    }
+    if j.work == Parked && j.hold == Some(Deadline) {
+        return !active && !held && j.step_id == None && j.sends == 0
+    }
+    if j.step_id == None || list.len(j.provider_key) == 0 {
+        return false
+    }
+    if j.work == ReleaseDoubt || j.work == Lookup {
+        if j.hold != Some(InDoubt(option.unwrap(clone(j.step_id)))) {
+            return false
+        }
+    }
+    if j.work == Parked && j.hold == None {
+        return false
+    }
+    if j.charge_receipt == None {
+        return active && j.work != Done && j.work != Deliver && j.terminal_outcome == None &&
+            list.len(j.targets) == 0
+    }
+    if let Some(r) = j.charge_receipt {
+        let mut matches = 0u64
+        for paid in w.provider {
+            if paid == r && r.terms == j.terms && r.key == j.provider_key {
+                matches += 1
+            }
+        }
+        if matches != 1 {
+            return false
+        }
+        if !r.approved {
+            return !active && !held && list.len(j.targets) == 0 && j.terminal_outcome != None &&
+                (j.work == Deliver || (j.work == Done && !j.partner.drain))
+        }
+    }
+    if active || held || list.len(j.targets) != 3 || j.terminal_outcome == None {
+        return false
+    }
+    for name in["warehouse", "receipt_email", "analytics"] {
+        let mut n = 0u64
+        for t in j.targets {
+            if t.name == name {
+                n += 1
+                let mut sent = 0u64
+                let mut generation_sends = 0u64
+                for attempt in w.attempts {
+                    if attempt.job == j.id && attempt.target == name {
+                        if attempt.key != t.receiver_key || attempt.generation > t.generation {
+                            return false
+                        }
+                        sent += 1
+                        if attempt.generation == t.generation {
+                            generation_sends += 1
+                        }
+                    }
+                }
+                if t.sends != sent || t.attempts != generation_sends {
+                    return false
+                }
+                let mut effects = 0u64
+                for e in w.effects {
+                    if e.job == j.id && e.target == name && e.key == t.receiver_key {
+                        effects += 1
+                    }
+                }
+                if effects != t.applies || t.acks > effects {
+                    return false
+                }
+                if t.disposition == Acked && (t.acks != 1 || t.receipt == None) {
+                    return false
+                }
+                if t.disposition == DLQ && (t.reason == None || list.len(t.dead_history) == 0) {
+                    return false
+                }
+                if j.work == Done && t.disposition != Acked && t.disposition != DLQ {
+                    return false
+                }
+            }
+        }
+        if n != 1 {
+            return false
+        }
+    }
+    j.work == Deliver || (j.work == Done && j.partner.pending == None && !j.partner.drain)
+}
+
+// Also count from the obligation side: an extra wake or receiver write for an
+// unknown order would be invisible when checking only the admitted jobs.
+fn owned_evidence(w: world.World) -> bool {
+    let mut queued = 0u64
+    let mut runs = 0u64
+    let mut sends = 0u64
+    let mut effects = 0u64
+    for j in w.jobs {
+        if j.work == Dispatch {
+            queued += 1
+        }
+        if j.step_id != None && j.terminal_outcome == None {
+            runs += 1
+        }
+        for target in j.targets {
+            sends += target.sends
+            effects += target.applies
+        }
+    }
+    for r in w.provider {
+        let mut owned = false
+        for j in w.jobs {
+            if j.sends > 0 && j.terms == r.terms && j.provider_key == r.key {
+                owned = true
+            }
+        }
+        if !owned {
+            return false
+        }
+    }
+    queued == list.len(w.queue) && runs == list.len(w.runs) && sends == list.len(w.attempts) &&
+        effects == list.len(w.effects)
+}
+
+pub fn inspect(w: world.World) -> Audit {
+    inspect_capacity(w, 3)
+}
+
+pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
+    let mut a = Audit(zero_duplicate_effects: true, quota_conservation: true,
+        monotone_partner_versions: true, no_lost_obligations: true, checked_cut: w.tick,
+        duplicates: 0, held_terms: 0, active_terms: 0, admission_count: list.len(w.admissions),
+        state_count: list.len(w.jobs), first_failure: clone(w.first_failure))
+    for i in 0u64 .. list.len(w.provider) {
+        for k in 0u64 .. i {
+            if w.provider[i].terms.job == w.provider[k].terms.job {
+                a.duplicates += 1;
+                violation(mut a, w.provider[i].terms.job, "PSP effect", "one charge",
+                    "duplicate charge")
+            }
+        }
+    }
+    for i in 0u64 .. list.len(w.effects) {
+        for k in 0u64 .. i {
+            if w.effects[i].job == w.effects[k].job && w.effects[i].target == w.effects[k].target {
+                a.duplicates += 1;
+                violation(mut a, w.effects[i].job, w.effects[i].target, "one effect",
+                    "duplicate effect")
+            }
+        }
+    }
+    a.zero_duplicate_effects = a.duplicates == 0
+    for j in w.jobs {
+        let mut held = false
+        let mut active = false
+        if let Some(row) = j.slot {
+            let t = view row.participant.terms
+            if t != fulfillment.slot(j.terms, 60000) {
+                a.quota_conservation = false
+            }
+            held = row.participant.state == Prepared
+            active = row.participant.state == Committed && row.released == None
+            if held {
+                a.held_terms += t.amount
+            }
+            if active {
+                a.active_terms += t.amount
+            }
+        }
+        if j.sends > 0 && j.charge_receipt == None && !active {
+            a.quota_conservation = false
+        }
+        if !versions(j.partner) {
+            a.monotone_partner_versions = false
+            violation(mut a, j.id, "partner", "staged versions in increasing sink commit order",
+                "invalid sink or pending pair")
+        }
+        if !obligations(w, j, held, active) {
+            a.no_lost_obligations = false
+            violation(mut a, j.id, "job", "one disposition per obligation",
+                "missing or inconsistent evidence")
+        }
+    }
+    a.quota_conservation = a.quota_conservation && w.pool.capacity == capacity && w.pool.active <=
+        capacity && w.pool.free <= capacity && w.pool.held <= capacity && w.pool.free +
+        w.pool.held + w.pool.active == capacity && w.pool.held == a.held_terms && w.pool.active ==
+        a.active_terms
+    if !a.quota_conservation {
+        violation(mut a, 0, "psp-slots", "three conserved slots", "row or counter mismatch")
+    }
+    if !owned_evidence(w) {
+        a.no_lost_obligations = false
+        violation(mut a, 0, "ownership", "each wake, attempt and effect belongs to a job",
+            "orphaned or missing evidence")
+    }
+    if a.admission_count != a.state_count {
+        a.no_lost_obligations = false;
+        violation(mut a, 0, "admissions", "one job per receipt", "unequal counts")
+    }
+    take a
+}

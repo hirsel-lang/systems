@@ -1,0 +1,65 @@
+pub type Terms: codec + key + send {
+    namespace: Bytes,
+    job: u64,
+    product: Bytes,
+    account: Bytes,
+    token: Bytes,
+    currency: Bytes,
+    amount: u64
+}
+
+pub type Admission: codec + key + send {
+    terms: Terms,
+    ordinal: u64
+}
+
+pub type Charge: codec + key + send {
+    terms: Terms,
+    key: Bytes,
+    approved: bool
+}
+
+pub type Observation: codec + key + send = NoProof | Receipt(Charge)
+
+pub fn terms(id: u64) -> Terms {
+    Terms(namespace: b"fulfillment", job: id, product: b"field-guide", account: b"desk-eur",
+        token: b"fixture-token", currency: b"EUR", amount: 2400)
+}
+
+pub fn slot(t: Terms, expires_at: u64) -> reservation.Terms {
+    reservation.Terms(id: reservation.ReservationId(coordinator: clone(t.namespace),
+        order_id: t.job, leg: 0), participant: b"fulfillment", resource_key: clone(t.account),
+        unit: b"PSP slot", side: Debit, amount: 1, expires_at)
+}
+
+pub fn matches(t: Terms, key: Bytes, proof: Charge) -> bool {
+    t == proof.terms && key == proof.key
+}
+
+pub fn encode[A: codec](a: A) -> Bytes {
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[A]), a, mut raw))
+    take raw
+}
+
+pub fn fingerprint(t: Terms, identity: Bytes) -> Bytes {
+    let mut body: Bytes = list.new()
+    std.codec.put_u64(list.len(identity), mut body)
+    list.append(mut body, identity)
+    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        Terms]))), mut body)
+    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        Observation]))), mut body)
+    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        ()]))), mut body)
+    list.append(mut body, encode(t))
+    let mut h = std.sha256.start()
+    std.sha256.add_byte(mut h, 0u8)
+    std.sha256.add(mut h, body, 0, list.len(body))
+    let digest = std.sha256.finish(h)
+    let mut out: Bytes = list.new()
+    for i in 0u64 .. 32u64 {
+        list.push(mut out, digest[i])
+    }
+    take out
+}

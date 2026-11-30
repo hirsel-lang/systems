@@ -1,0 +1,203 @@
+fn load(state: Bytes) -> world.World {
+    result.unwrap(std.codec.decode(std.codec.of(), state))
+}
+
+fn save(take input: world.World) -> Bytes {
+    let mut w = take input
+    w.first_failure = clone(checker.inspect(w).first_failure)
+    fulfillment.encode(w)
+}
+
+pub fn init_world() -> Bytes {
+    save(world.init(Happy))
+}
+
+pub fn step_tick(state: Bytes) -> Bytes {
+    let mut w = load(state)
+    world.step(mut w)
+    save(take w)
+}
+
+fn example(state: Bytes, scenario: world.Script) -> Bytes {
+    let mut w = load(state)
+    if scenario == Burst || w.script != Happy || w.tick != 1 {
+        w = world.init(scenario)
+    }
+    w.script = clone(scenario)
+    w.poison = scenario == Poison
+    world.event(mut w, 41, "Started guided example", Dispatch, Dispatch)
+    save(take w)
+}
+
+pub fn crash_psp(state: Bytes) -> Bytes {
+    example(state, Crash)
+}
+
+pub fn poison_analytics(state: Bytes) -> Bytes {
+    example(state, Poison)
+}
+
+pub fn burst_six(state: Bytes) -> Bytes {
+    example(state, Burst)
+}
+
+pub fn change_payload_on_replay(state: Bytes) -> Bytes {
+    example(state, Drift)
+}
+
+pub fn redrive_analytics(state: Bytes, expected_generation: u64) -> Bytes {
+    let mut w = load(state)
+    world.redrive(mut w, expected_generation)
+    save(take w)
+}
+
+pub fn deliver_stale_webhook(state: Bytes) -> Bytes {
+    let mut w = load(state)
+    if w.script == Stale && list.len(w.jobs) > 0 {
+        if let Some(current) = (clone(w.jobs[0].partner.sink) : Option[world.Pair]) {
+            if current.version == 2 && w.jobs[0].partner.delayed != None {
+                w.stale_released = true
+                world.event(mut w, 41, "Released captured webhook", Deliver, Deliver)
+                return save(take w)
+            }
+        }
+    }
+    example(state, Stale)
+}
+
+pub fn audit(state: Bytes) -> checker.Audit {
+    checker.inspect(load(state))
+}
+
+pub type Control: codec {
+    id: String,
+    eligible: bool,
+    reason: String
+}
+
+pub type Job: codec {
+    id: u64,
+    terms: fulfillment.Terms,
+    ordinal: u64,
+    slot: String,
+    work: world.Work,
+    step_id: Option[world.StepId],
+    attempt: u64,
+    journal: world.Journal,
+    hold: Option[world.Hold],
+    terminal_outcome: Option[String],
+    provider_key: Bytes,
+    sends: u64,
+    lookups: u64,
+    charge_receipt: Option[fulfillment.Charge],
+    targets: List[world.Target],
+    tracking: Option[Bytes],
+    partner: world.Partner
+}
+
+fn project(j: world.Job) -> Job {
+    let slot = if let Some(row) = j.slot {
+        if row.released != None {
+            "Released"
+        } else {
+            match row.participant.state {
+                Prepared => "Held",
+                Committed => "Active",
+                _ => "Retired"
+            }
+        }
+    } else {
+        "None"
+    }
+    Job(id: j.id, terms: clone(j.terms), ordinal: j.ordinal, slot: take slot, work: clone(j.work),
+        step_id: clone(j.step_id), attempt: j.attempt, journal: clone(j.journal), hold: clone(
+        j.hold), terminal_outcome: clone(j.terminal_outcome), provider_key: clone(j.provider_key),
+        sends: j.sends, lookups: j.lookups, charge_receipt: clone(j.charge_receipt), targets: clone(
+        j.targets), tracking: clone(j.tracking), partner: clone(j.partner))
+}
+
+pub type JobView: codec {
+    id: u64,
+    status: String,
+    job: Job,
+    psp_charges: u64,
+    provider_receipt: Option[fulfillment.Charge]
+}
+
+pub type StageView: codec {
+    tick: u64,
+    now_ms: u64,
+    next_due_ms: Option[u64],
+    focus_job: Option[u64],
+    quota: reservation.quota.Pool,
+    jobs: List[JobView],
+    events: List[world.Event],
+    controls: List[Control],
+    script: world.Script
+}
+
+fn status(j: world.Job) -> String {
+    if j.work == Dispatch {
+        return "Queued"
+    }
+    if j.work == Parked {
+        return "Held"
+    }
+    if j.hold != None {
+        return "In doubt"
+    }
+    if j.work == Done {
+        for t in j.targets {
+            if t.disposition == DLQ {
+                return "Completed with DLQ"
+            }
+        }
+        return "Completed"
+    }
+    "Running"
+}
+
+pub fn stage_view(state: Bytes) -> StageView {
+    render(load(state))
+}
+
+fn render(w: world.World) -> StageView {
+    let mut jobs: List[JobView] = list.new()
+    let mut ready = false
+    for j in w.jobs {
+        let mut charges = 0u64
+        for r in w.provider {
+            if r.terms.job == j.id && r.approved {
+                charges += 1
+            }
+        }
+        list.push(mut jobs, JobView(id: j.id, status: status(j), job: project(j),
+            psp_charges: charges, provider_receipt: world.lookup(w.provider, j.provider_key)))
+        if list.len(j.targets) == 3 && j.targets[2].disposition == DLQ {
+            ready = true
+        }
+    }
+    let mut controls: List[Control] = list.new()
+    for name in["crash_psp", "poison_analytics", "redrive_analytics", "deliver_stale_webhook",
+        "burst_six", "change_payload_on_replay"] {
+        let enabled = name != "redrive_analytics" || ready
+        list.push(mut controls, Control(id: string.from(name), eligible: enabled,
+            reason: if enabled {
+            ""
+        } else {
+            "Analytics must be in the DLQ first"
+        }))
+    }
+    let mut events: List[world.Event] = list.new()
+    let end = list.len(w.events)
+    for i in (end - order.min(end, 32u64)) .. end {
+        list.push(mut events, clone(w.events[i]))
+    }
+    StageView(tick: w.tick, now_ms: w.now_ms, next_due_ms: world.next_due(w),
+        focus_job: if list.len(jobs) > 0 {
+        Some(41u64)
+    } else {
+        None
+    }, quota: clone(w.pool), jobs: take jobs, events: take events, controls: take controls,
+        script: clone(w.script))
+}

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Run the system's law entries with the pinned Hirsel source evaluator."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+parser=argparse.ArgumentParser()
+parser.add_argument('--hirsel-root',type=Path,required=True)
+parser.add_argument('--evaluator',type=Path,required=True)
+parser.add_argument('--hirsel',type=Path,required=True)
+args=parser.parse_args()
+sys.path.insert(0,str(args.hirsel_root/'core/tools'))
+from store_tests import inputs, hcfg
+systems=Path(__file__).resolve().parents[1]
+def package(directory, manifest):
+    info=hcfg.package(directory,args.hirsel)
+    deps=[{'name':'core','version':'1'}]+[{'name':d['package'],'version':str(d['major'])}
+            for d in info['dependencies'].values()]
+    files={**info['sources'],**info['tests']['sources']}
+    manifest['packages'].append({'package':{'name':info['name'],'version':'1'},'dependencies':deps,
+        'sources':[{'file':str(directory/f),'modules':m.split('.'),'signatures':False} for f,m in files.items()]})
+    entries=[]
+    for f,m in info['tests']['sources'].items():
+        entries.extend(f"{info['name']}@1/{m}/{law}" for law in re.findall(r'@test\s+fn (\w+)\s*\(\s*\)',(directory/f).read_text()))
+    return entries
+
+with tempfile.TemporaryDirectory() as temp:
+    for scope in ['core','place']:
+        manifest=inputs(args.hirsel_root,package='reservation' if scope=='core' else 'coordination',compiler=args.hirsel)
+        entries=package(systems/'packages/workflow-engine-core',manifest)
+        if scope=='place':
+            entries=package(systems/'packages/workflow-engine-place',manifest)
+        if scope=='core': entries.extend('hirsel.ai/workflow_engine_core@1/schedules/'+name for name in ('graph_counts','terminal_counts'))
+        source=Path(temp)/'inputs.json'
+        source.write_text(json.dumps(manifest))
+        requests=''.join(json.dumps(dict(manifest=str(source),entry=e,instructions=2000000000,root_limit=268435456))+'\n' for e in entries)
+        process=subprocess.run([args.evaluator],input=requests,text=True,stdout=subprocess.PIPE,check=True)
+        results=process.stdout.splitlines()
+        assert len(results)==len(entries)
+        for entry,line in zip(entries,results):
+            report=json.loads(line)
+            if report.get('outcome',{}).get('kind')!='returned':
+                raise RuntimeError((entry,report))
+            values=report['outcome']['values']
+            if entry.endswith('/graph_counts'):
+                print('graph states and edges:',divmod(values[0],1000000),flush=True)
+            elif entry.endswith('/terminal_counts'):
+                print('completed and held terminal cases:',divmod(values[0],1000000),flush=True)
+            elif values!=[1]:raise RuntimeError((entry,report))
+            print(entry,report['outcome'],flush=True)

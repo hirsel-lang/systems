@@ -1,0 +1,166 @@
+// Exercise the desk's writer transitions with no live head. Close the writer at
+// each boundary so the following check must recover its predecessor from disk.
+fn frozen_obligations(mut tx: store.Tx, h: Tables, j: Inspection) -> Result[(), ()] {
+    let producer = view j.job.receipt.terms.namespace
+    let id = workflow_engine_core.fulfillment.encode(j.job.receipt.terms.job)
+    let mut targets: List[coordination.fanout.Target] = list.new()
+    for name in["warehouse", "receipt_email", "analytics"] {
+        list.push(mut targets, coordination.fanout.Target(id: clone(string.as_bytes(name)),
+            send_to: address(name, "receive"), lookup: address(name, "lookup")))
+    }
+    let mut m = coordination.fanout.Message(producer: clone(producer), id: clone(id),
+        targets: take targets, payload: workflow_engine_core.fulfillment.encode(option.unwrap(
+        (clone(j.job.charge) : Option[workflow_engine_core.fulfillment.Charge]))),
+        budget: coordination.fanout.Budget(attempts: 3, elapsed_ms: 60000, backoff_ms: 1000))
+    coordination.fanout.stage(mut tx, h.fanout, h.workers, routes(), m, 3) ?=> |_| ()
+    let original: Bytes = clone(m.payload)
+    m.payload = b"changed"
+    if let Error(Conflict) = coordination.fanout.stage(mut tx, h.fanout, h.workers, routes(), m,
+        3) {} else {
+        fail("changed fanout content accepted")
+    }
+    m.payload = take original
+    let _ = list.remove(mut m.targets, 2)
+    if let Error(Conflict) = coordination.fanout.stage(mut tx, h.fanout, h.workers, routes(), m,
+        3) {} else {
+        fail("changed target set accepted")
+    }
+    let row = option.unwrap(result.unwrap(coordination.outbox.delivery_row(tx, h.workers, producer,
+        id, 1)))
+    let Publish(sent) = view row.job.op else {
+        return Error(())
+    }
+    for bad_writer in[false, true] {
+        let mut claimed: coordination.delivery.Publication = clone(sent)
+        if bad_writer {
+            claimed.writer = b"other"
+        } else {
+            claimed.version = 3
+        }
+        let ack = coordination.delivery.Ack(job: clone(row.job), run: row.run, proof: Published(
+            take claimed))
+        if let Error(Conflict) = coordination.outbox.acknowledge(mut tx, h.outbox, h.workers,
+            routes(), ack) {} else {
+            fail("unsupported sink receipt cleared an obligation")
+        }
+    }
+    let saved = option.unwrap(result.unwrap(coordination.outbox.state(tx, h.outbox, producer, id)))
+    if saved.drain != Some(1u64) || saved.latest.version != 2 {
+        fail("stale receipt erased v2")
+    }
+    Ok(())
+}
+
+fn local_cut(mut tx: store.Tx, args: (Tables, u64)) -> Result[(), ()] {
+    let h = view args.0
+    let who = store.Caller(issuer: 2, subject: b"fulfillment")
+    let head = store.Caller(issuer: 0, subject: b"workflow")
+    let terms = workflow_engine_core.fulfillment.terms(41)
+    if args.1 == 0 {
+        let _ = submit(mut tx, h, who, take terms)?
+        return Ok(())
+    }
+    let before = inspect_order(mut tx, h, who, 41)?
+    match args.1 {
+        1 => {
+            if before.job.phase != Queued || before.quota.free != 3 || before.job.run != None {
+                fail("missing durable admission")
+            }
+            if submit(mut tx, h, who, take terms)? != before.job.receipt {
+                fail("different admission receipt on reopen")
+            }
+            dispatch(mut tx, h, head, ())?
+        },
+        2 => {
+            if before.job.phase != Prepared || before.quota.free != 2 || before.quota.held != 1 ||
+                before.quota.active != 0 {
+                fail("missing durable prepare")
+            }
+            confirm(mut tx, h, head, 41)?
+        },
+        3 => {
+            let run = option.unwrap((clone(before.job.run) : Option[runner.triggers.Id]))
+            let key = result.unwrap(runner.steps.outside_key(runner.steps.StepId(run, index: 0)))
+            if before.quota.active != 1 || before.quota.held != 0 || key != before.job.original {
+                fail("unfenced confirmed slot")
+            }
+            if let Some(_) = view before.outcome {
+                fail("terminal result before send")
+            }
+            confirm(mut tx, h, head, 41)?
+            let receipt = workflow_engine_core.fulfillment.Charge(terms: clone(terms),
+                key: take key, approved: true)
+            fold(mut tx, h, Fold(call: Call(terms: take terms, original: None,
+                generation: before.job.generation), run, proof: Receipt(take receipt)))?
+        },
+        _ => {
+            if before.quota.free != 3 || before.quota.active != 0 || before.job.charge == None ||
+                list.len(before.targets) != 3 {
+                fail("charge fold lost its obligations")
+            }
+            frozen_obligations(mut tx, h, before)?
+            confirm(mut tx, h, head, 41)?
+            if inspect_order(mut tx, h, who, 41)?.quota != before.quota {
+                fail("late confirmation revived slot")
+            }
+        }
+    }
+    Ok(())
+}
+
+// Seed a boundary that would otherwise take 2^64 writer transactions to reach.
+// Bind the installed kit's table on a disposable test Store only.
+type HighWater = store.Table[(Bytes, Bytes), coordination.outbox.State]
+
+fn exhausted_version(mut tx: store.Tx, env: (Tables, HighWater)) -> Result[(), ()] {
+    let terms = workflow_engine_core.fulfillment.terms(41)
+    let id = workflow_engine_core.fulfillment.encode(terms.job)
+    let mut row = option.unwrap(result.unwrap(coordination.outbox.state(tx, env.0 .outbox,
+        terms.namespace, id)))
+    row.latest.version = 18446744073709551615u64
+    row.drain = None
+    store.put(mut tx, env.1, ((clone(terms.namespace) : Bytes), (clone(id) : Bytes)),
+        row) ?=> |_| ()
+    if let Error(Exhausted) = coordination.outbox.stage(mut tx, env.0 .outbox, env.0 .workers,
+        routes(), terms.namespace, id, Some(b"next"), row.route) {} else {
+        fail("outbox version wrapped")
+    }
+    if option.unwrap(result.unwrap(coordination.outbox.state(tx, env.0 .outbox, terms.namespace,
+        id))).latest != row.latest {
+        fail("exhaustion changed snapshot")
+    }
+    Ok(())
+}
+
+@test
+fn reopen_admission_prepare_confirm_and_fold(parent: Dir, c: Clock, r: Random, tasks: Tasks) ->
+    Result[(), store.Error] waits {
+    let mut name = string.with_capacity(64)
+    string.push(mut name, "workflow-cuts-")
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    for cut in 0u64 .. 5u64 {
+        let mut db = store.open(tasks, dir, c, r, store.writer_opening(Directory, 67108864,
+            store.default_settings()))?
+        let handles = store.bind_declaration(mut db, if cut == 0 {
+            Migrate
+        } else {
+            Open
+        }, schema)?
+        let outcome = store.run(mut db, None, ((clone(handles) : Tables), cut), local_cut)?
+        let Committed(store.Done(ticket, ..)) = take outcome else {
+            fail("workflow cut aborted")
+        }
+        store.durable(mut db, ticket)?
+        if cut == 4 {
+            let table: HighWater = store.table(mut db, "outbox_producer", std.codec.key_of(),
+                std.codec.of())?
+            let terminal = store.run(mut db, None, (take handles, take table), exhausted_version)?
+            let Committed(store.Done(ticket: saved, ..)) = take terminal else {
+                fail("overflow check aborted")
+            }
+            store.durable(mut db, saved)?
+        }
+        store.close(take db)?
+    }
+    Ok(())
+}

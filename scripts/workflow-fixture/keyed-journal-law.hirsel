@@ -1,0 +1,43 @@
+// Extends the pinned Runner source law module using its disk and attempt fixtures.
+fn workflow_law_callback(clock: Clock, _key: Bytes, take n: u64) -> Result[u64, LawError] waits {
+    host.sleep_until(clock, host.mono_ns(clock))
+    Ok(n)
+}
+
+@test
+fn workflow_keyed_resend_boundaries(d: Dir, r: Random, tasks: Tasks) -> Result[(), ()] waits {
+    let (c, take setter) = provide.clock(0, 1000)
+    let mut clock_control = take setter
+    let mut law = law_open(d, c, r, tasks)
+    let id = law_enroll(mut law, 1)
+    let first = law_attempt(mut law, id, b"r1")
+    let callback = code.describe(workflow_law_callback)
+    let retry = keyed_request(0, 41u64, callback, Resend(10))
+    if let Unstarted = law_control(mut law, first, Enter(clone(retry))) {} else {
+        fail("resend of missing journal row")
+    }
+    if let Ready = law_control(mut law, first, Enter(keyed_request(0, 41u64, callback,
+        First))) {} else {
+        fail("first send never admitted")
+    }
+    if let Doubt = law_control(mut law, first, Enter(clone(retry))) {} else {
+        fail("resend admitted in the same attempt")
+    }
+    let mut reopened = law_reopen(take law)
+    clock.set_wall(mut clock_control, 1009)
+    let second = law_attempt(mut reopened, id, b"r1")
+    if let Ready = law_control(mut reopened, second, Enter(clone(retry))) {} else {
+        fail("eligible resend refused")
+    }
+    clock.set_wall(mut clock_control, 1010)
+    let third = law_attempt(mut reopened, id, b"r1")
+    if let Doubt = law_control(mut reopened, third, Enter(clone(retry))) {} else {
+        fail("resend at horizon equality")
+    }
+    clock.set_wall(mut clock_control, 1011)
+    let fourth = law_attempt(mut reopened, id, b"r1")
+    if let Doubt = law_control(mut reopened, fourth, Enter(take retry)) {} else {
+        fail("expired resend")
+    }
+    Ok(())
+}

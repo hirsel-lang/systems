@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+args=(packages/workflow-engine-core --target wasm32 --frozen)
+"${HIRSEL:-hirsel}" build "${args[@]}" -o build/workflow.wasm
+"${HIRSEL:-hirsel}" sdk ts "${args[@]}" -o build/workflow
+cmp build/workflow.wasm build/workflow/compute.wasm

@@ -1,0 +1,173 @@
+fn check(w: world.World) {
+    let a = checker.inspect(w)
+    if a.first_failure != None {
+        fail("workflow evidence failed its audit")
+    }
+}
+
+fn drain(mut w: world.World) {
+    for _ in 0u64 .. 300u64 {
+        check(w)
+        let before = w.tick
+        world.step(mut w)
+        if before == w.tick {
+            return
+        }
+    }
+    fail("fixture did not reach quiescence")
+}
+
+@test
+fn crashed_charge_uses_original_receipt() -> Result[(), ()] {
+    let mut w = world.init(Crash)
+    drain(mut w)
+    let j = view w.jobs[0]
+    if j.sends != 1 || j.lookups != 1 || list.len(w.provider) != 1 || j.work != Done ||
+        w.pool.free != 3 {
+        fail("lost reply changed charge or slot")
+    }
+    Ok(())
+}
+
+@test
+fn redrive_preserves_warehouse_and_original_key() -> Result[(), ()] {
+    let mut w = world.init(Poison)
+    drain(mut w)
+    let dead: world.Target = clone(w.jobs[0].targets[2])
+    if dead.disposition != DLQ || dead.attempts != 3 || w.jobs[0].targets[0].sends != 1 {
+        fail("wrong DLQ cut")
+    }
+    world.redrive(mut w, dead.generation)
+    check(w)
+    world.redrive(mut w, dead.generation)
+    drain(mut w)
+    let t = view w.jobs[0].targets[2]
+    if t.sends != 4 || t.applies != 1 || t.receiver_key != dead.receiver_key ||
+        w.jobs[0].targets[0].sends != 1 {
+        fail("redrive replayed another target")
+    }
+    Ok(())
+}
+
+@test
+fn checker_rejects_corrupted_evidence() -> Result[(), ()] {
+    let mut w = world.init(Happy)
+    drain(mut w)
+    let mut bad: world.World = clone(w)
+    let charge: fulfillment.Charge = clone(w.provider[0])
+    list.push(mut bad.provider, take charge)
+    if checker.inspect(bad).zero_duplicate_effects {
+        fail("duplicate charge escaped")
+    }
+    bad = clone(w);
+    bad.pool.active = 1
+    if checker.inspect(bad).quota_conservation {
+        fail("phantom slot escaped")
+    }
+    bad = clone(w);
+    list.push(mut bad.jobs[0].partner.writes, clone(w.jobs[0].partner.staged[0]))
+    if checker.inspect(bad).monotone_partner_versions {
+        fail("sink regression escaped")
+    }
+    bad = clone(w);
+    let _ = list.remove(mut bad.jobs[0].targets, 1)
+    if checker.inspect(bad).no_lost_obligations {
+        fail("lost target escaped")
+    }
+    Ok(())
+}
+
+@test
+fn burst_and_conflict() -> Result[(), ()] {
+    let mut w = world.init(Burst)
+    drain(mut w)
+    if !w.burst_peak || list.len(w.jobs) != 6 || w.submissions != 7 || list.len(w.provider) != 6 {
+        fail("burst did not drain")
+    }
+    let mut changed = fulfillment.terms(41)
+    changed.amount += 1
+    if world.admit(mut w, changed) != None || list.len(w.admissions) != 6 {
+        fail("conflicting admission")
+    }
+    Ok(())
+}
+
+@test
+fn stale_snapshot_and_request_hold() -> Result[(), ()] {
+    let mut w = world.init(Stale)
+    drain(mut w)
+    if w.jobs[0].partner.sink != Some(world.Pair(version: 2, value: "Charged")) {
+        fail("expected v2 cut")
+    }
+    w.stale_released = true
+    world.step(mut w)
+    if w.jobs[0].partner.disposition != Stale || w.jobs[0].partner.sink != Some(world.Pair(
+        version: 2, value: "Charged")) {
+        fail("v1 overwrote v2")
+    }
+    drain(mut w)
+    let mut drift = world.init(Drift)
+    drain(mut drift)
+    if let Some(Request(_, _, expected, actual)) = drift.jobs[0].hold {
+        if list.len(expected) != 32 || expected == actual || drift.jobs[0].sends != 1 ||
+            drift.pool.active != 1 {
+            fail("unfenced payload")
+        }
+    } else {
+        fail("missing request hold")
+    }
+    Ok(())
+}
+
+@test
+fn deadline_and_decline_retire_slots() -> Result[(), ()] {
+    let mut w = world.init(Happy)
+    world.step(mut w)
+    w.now_ms = 60000
+    drain(mut w)
+    if w.jobs[0].hold != Some(Deadline) || w.pool.free != 3 || list.len(w.provider) != 0 {
+        fail("expired preparation sent a charge")
+    }
+    let mut decline = world.fresh(Happy)
+    let mut terms = fulfillment.terms(41)
+    terms.token = b"decline"
+    let _ = world.admit(mut decline, terms)
+    drain(mut decline)
+    if decline.jobs[0].work != Done || list.len(decline.jobs[0].targets) != 0 ||
+        decline.jobs[0].partner.sink != Some(world.Pair(version: 2, value: "Declined")) {
+        fail("decline created fulfillment work")
+    }
+    let projected = browser.stage_view(fulfillment.encode(decline))
+    if projected.jobs[0].psp_charges != 0 || projected.jobs[0].provider_receipt == None {
+        fail("decline must retain its receipt without counting a charge")
+    }
+    Ok(())
+}
+
+@test
+fn missing_dispatch_run_or_drain_fails_the_cut() -> Result[(), ()] {
+    let mut w = world.init(Happy)
+    let mut bad: world.World = clone(w)
+    list.clear(mut bad.queue)
+    if checker.inspect(bad).no_lost_obligations {
+        fail("missing dispatch wake escaped")
+    }
+    bad = clone(w)
+    list.push(mut bad.queue, 999u64)
+    if checker.inspect(bad).no_lost_obligations {
+        fail("orphaned wake escaped")
+    }
+    world.step(mut w);
+    world.step(mut w)
+    bad = clone(w)
+    list.clear(mut bad.runs)
+    if checker.inspect(bad).no_lost_obligations {
+        fail("missing run escaped")
+    }
+    bad = clone(w)
+    bad.jobs[0].partner.drain = false
+    if checker.inspect(bad).no_lost_obligations {
+        fail("missing outbox wake escaped")
+    }
+    Ok(())
+}

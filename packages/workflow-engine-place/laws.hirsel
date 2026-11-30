@@ -1,0 +1,17 @@
+@test
+fn operator_scope() -> Result[(), ()] {
+    if operator(store.Caller(issuer: 0, subject: b"fulfillment")) || operator(store.Caller(
+        issuer: 2, subject: b"other")) {
+        fail("wrong operator identity")
+    }
+    Ok(())
+}
+
+@test
+fn charge_fingerprint_uses_installed_callback_identity() -> Result[(), ()] {
+    let identity = code.identity(code.describe(send_charge))
+    if workflow_engine_core.world.identity() != identity {
+        fail("callback identity differs from the browser fixture")
+    }
+    Ok(())
+}

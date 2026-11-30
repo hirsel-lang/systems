@@ -1,0 +1,192 @@
+// At every fair cut branch on a scheduling, transport, or contract fault.
+// Follow each branch with every eligible job/target/drain choice, then fair convergence. Retain the
+// complete journal/receiver evidence. The display trace has no effect on eligibility.
+type Graph {
+    states: Map[Bytes, bool],
+    edges: Map[(Bytes, Bytes), bool],
+    completed: u64,
+    parked: u64
+}
+
+fn node(w: world.World, faults_left: bool) -> Bytes {
+    let mut normalized: world.World = clone(w)
+    list.clear(mut normalized.events)
+    let encoded = fulfillment.encode((take normalized, faults_left))
+    let mut hash = std.sha256.start()
+    std.sha256.add(mut hash, encoded, 0, list.len(encoded))
+    let digest = std.sha256.finish(hash)
+    let mut key: Bytes = list.new()
+    for i in 0u64 .. 32u64 {
+        list.push(mut key, digest[i])
+    }
+    take key
+}
+
+fn observe(mut g: Graph, w: world.World, prior: Bytes, budget: bool) -> (Bytes, bool) {
+    let audit = checker.inspect_capacity(w, 1)
+    if audit.first_failure != None {
+        fail("schedule invariant")
+    }
+    let key = node(w, budget)
+    map.insert(mut g.edges, ((clone(prior) : Bytes), (clone(key) : Bytes)), true)
+    let known = map.contains(g.states, key)
+    map.insert(mut g.states, clone(key), true)
+    (take key, known)
+}
+
+fn fair_step(mut w: world.World) -> bool {
+    if list.len(w.jobs[0].targets) == 3 && w.jobs[0].targets[2].disposition == DLQ &&
+        w.jobs[0].work == Done && w.jobs[0].targets[2].generation < 2 {
+        let generation = w.jobs[0].targets[2].generation
+        world.redrive(mut w, generation)
+        return true
+    }
+    let before = w.tick
+    world.step(mut w)
+    w.tick != before
+}
+
+fn completion(mut g: Graph, w: world.World) {
+    let mut held = false
+    for j in w.jobs {
+        if j.hold != None && j.work == Parked {
+            held = true
+        }
+    }
+    for j in w.jobs {
+        if j.work != Done {
+            if j.hold == None && !(held && j.work == Dispatch && w.pool.free == 0) {
+                fail("fair trace lost a runnable job")
+            }
+        }
+    }
+    if held {
+        g.parked += 1
+    } else {
+        g.completed += 1
+    }
+}
+
+fn converge(mut g: Graph, mut w: world.World, from: Bytes) {
+    let mut parent: Bytes = clone(from)
+    for _ in 0u64 .. 180u64 {
+        let (take next, known) = observe(mut g, w, parent, false)
+        if known {
+            return
+        }
+        parent = take next
+        if !fair_step(mut w) {
+            completion(mut g, w);
+            return
+        }
+    }
+    fail("fair delivery failed to settle")
+}
+
+fn interleave(mut g: Graph, w: world.World, from: Bytes) {
+    let (take key, known) = observe(mut g, w, from, true)
+    if known {
+        return
+    }
+    for i in 0u64 .. list.len(w.jobs) {
+        for target in 0u64 .. 3u64 {
+            for publish in[true, false] {
+                let mut candidate: world.World = clone(w)
+                if world.work_at(mut candidate, i, target, publish) {
+                    converge(mut g, mut candidate, key)
+                }
+            }
+        }
+    }
+    let mut fair: world.World = clone(w)
+    converge(mut g, mut fair, key)
+}
+
+fn deviations(mut g: Graph, w: world.World, from: Bytes) {
+    if list.len(w.jobs[0].targets) == 3 && w.jobs[0].targets[2].generation == 1 &&
+        w.jobs[0].targets[2].disposition == Due {
+        let mut repeat: world.World = clone(w)
+        repeat.poison = true
+        interleave(mut g, repeat, from)
+    }
+    for i in 0u64 .. list.len(w.jobs) {
+        for target in 0u64 .. 3u64 {
+            for publish in[true, false] {
+                let mut step: world.World = clone(w)
+                if world.work_at(mut step, i, target, publish) {
+                    interleave(mut g, step, from)
+                }
+            }
+        }
+        let mut retry: world.World = clone(w)
+        let receipt = world.admit(mut retry, w.jobs[i].terms)
+        if receipt != Some(clone(w.admissions[i])) {
+            fail("reconnect changed admission")
+        }
+        interleave(mut g, retry, from)
+        if w.jobs[i].work == Fold {
+            let mut drifted: world.World = clone(w)
+            drifted.script = Drift
+            if world.work_at(mut drifted, i, 0, false) {
+                interleave(mut g, drifted, from)
+            }
+        }
+        if w.jobs[i].work == Reply {
+            let mut restarted: world.World = clone(w)
+            restarted.jobs[i].work = Reopen
+            interleave(mut g, restarted, from)
+        }
+        for k in 0u64 .. list.len(w.jobs[i].targets) {
+            if w.jobs[i].targets[k].disposition == Applied {
+                let mut lost: world.World = clone(w)
+                lost.jobs[i].targets[k].disposition = Due
+                interleave(mut g, lost, from)
+            }
+        }
+        if let Some(sent) = w.jobs[i].partner.flight {
+            let mut replay: world.World = clone(w)
+            world.cas(mut replay.jobs[i].partner, sent)
+            interleave(mut g, replay, from)
+        }
+    }
+}
+
+fn explore() -> Graph {
+    let mut w = world.init(Poison)
+    w.pool = reservation.quota.Pool(free: 1, held: 0, active: 0, capacity: 1)
+    let _ = world.admit(mut w, fulfillment.terms(42))
+    let mut g = Graph(states: map.new(), edges: map.new(), completed: 0, parked: 0)
+    let mut parent = node(w, true)
+    map.insert(mut g.states, clone(parent), true)
+    for _ in 0u64 .. 180u64 {
+        deviations(mut g, w, parent)
+        if !fair_step(mut w) {
+            completion(mut g, w)
+            if g.completed == 0 || g.parked == 0 {
+                fail("no terminal graph states")
+            }
+            return take g
+        }
+        let (take next, _) = observe(mut g, w, parent, true)
+        parent = take next
+    }
+    fail("baseline schedule failed to settle")
+}
+
+pub fn graph_counts() -> u64 {
+    let g = explore()
+    map.len(g.states) * 1000000 + map.len(g.edges)
+}
+
+pub fn terminal_counts() -> u64 {
+    let g = explore()
+    g.completed * 1000000 + g.parked
+}
+
+@test
+fn bounded_two_job_schedules() -> Result[(), ()] {
+    if graph_counts() < 10000000 {
+        fail("schedule graph was empty")
+    }
+    Ok(())
+}

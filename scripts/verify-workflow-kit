@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Run the source-package contracts and the workflow's extra keyed journal boundary law."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--hirsel-root', type=Path, required=True)
+parser.add_argument('--hirsel', type=Path, required=True)
+args = parser.parse_args()
+sys.path.insert(0, str(args.hirsel_root / 'core/tools'))
+from store_tests import inputs
+
+selectors = {
+    'runner': ['steps/workflow_keyed_resend_boundaries',
+               'steps/journal_test_steps_fingerprint', 'steps/journal_test_steps_revision',
+               'steps/resend_expires_from_first_send', 'steps/journal_test_steps_fence',
+               'steps/journal_test_steps_transaction_pair', 'steps/journal_test_steps_transaction_child',
+               'steps/journal_test_steps_in_doubt', 'steps/journal_test_steps_sealed',
+               'steps/journal_test_steps_own_rows', 'steps/journal_test_steps_typed_error',
+               'steps_public/steps_public_in_doubt_parks', 'steps_public/steps_public_resolve',
+               'steps_public/steps_public_resend', 'triggers/journal_test_due_rebuild',
+               'triggers/journal_test_trigger_revision'],
+    'coordination': ['laws/fanout_publication', 'laws/participant_persistence'],
+    'reservation': ['laws/checkout_schedules', 'laws/participant_phases', 'laws/quota_phases'],
+}
+with tempfile.TemporaryDirectory() as tmp:
+    for package, laws in selectors.items():
+        manifest = inputs(args.hirsel_root, tests=True, package=package, compiler=args.hirsel)
+        if package == 'runner':
+            fixture = Path(__file__).resolve().parent / 'workflow-fixture/keyed-journal-law.hirsel'
+            runner = next(p for p in manifest['packages'] if p['package']['name'] == package)
+            runner['sources'].append(dict(file=str(fixture), modules=['steps'], signatures=False))
+        path = Path(tmp) / (package + '.json')
+        path.write_text(json.dumps(manifest))
+        cmd = [args.hirsel, 'test', '--inputs', path, '--source-core', '--source-std',
+               '--set', 'tests.root_limit=1342177280', '--dir', tmp, '--grant', 'Tasks',
+               '--grant', 'Clock', '--grant', 'Random', '--grant',
+               'Net=Listen 127.0.0.1/32 0-65535;Connect 127.0.0.1/32 0-65535', '--rerun']
+        for law in laws:
+            cmd.extend(['--exact', package + '@1/' + law])
+        subprocess.run(cmd, check=True)

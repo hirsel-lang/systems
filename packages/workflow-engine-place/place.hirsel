@@ -1,0 +1,241 @@
+type Terms = workflow_engine_core.fulfillment.Terms
+
+type Admission = workflow_engine_core.fulfillment.Admission
+
+type Observation = workflow_engine_core.fulfillment.Observation
+
+type Phase: codec + key + send = Queued | Prepared | Charging | Reconcile | Approved | Declined
+    | Expired
+
+type Job: codec + send {
+    receipt: Admission,
+    phase: Phase,
+    expires: u64,
+    slot: Option[reservation.quota.Row],
+    run: Option[runner.triggers.Id],
+    original: Bytes,
+    charge: Option[workflow_engine_core.fulfillment.Charge],
+    tracking: Option[Bytes],
+    generation: u64,
+    probes: u64,
+    recovery: bool,
+    redriven: List[coordination.delivery.Row]
+}
+
+type Queue: codec + send {
+    next: u64,
+    head: u64,
+    pool: reservation.quota.Pool
+}
+
+type Tables: shareable + send {
+    jobs: store.Table[u64, Job],
+    order_ids: store.Table[u64, u64],
+    queue: store.Table[u64, Queue],
+    retry_due: store.Table[runner.triggers.Id, u64],
+    triggers: runner.triggers.Tables,
+    steps: runner.steps.Tables,
+    workers: coordination.delivery.Tables,
+    fanout: coordination.fanout.Tables,
+    outbox: coordination.outbox.Tables
+}
+
+fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
+    let jobs = store.declare_table(mut d, "jobs", std.codec.key_u64(),
+        (std.codec.of() : std.codec.Codec[Job]))?
+    let queue = store.declare_table(mut d, "queue", std.codec.key_u64(),
+        (std.codec.of() : std.codec.Codec[Queue]))?
+    let ids = store.declare_table(mut d, "fifo", std.codec.key_u64(), std.codec.of_u64())?
+    let due = store.declare_table(mut d, "target_retry_due", (std.codec.key_of() : std.codec.Key[
+        runner.triggers.Id]), std.codec.of_u64())?
+    let tr = runner.triggers.declare_tables(mut d)?
+    let st = runner.steps.declare_tables(mut d, clone(tr))?
+    let workers = coordination.delivery.declare_tables(mut d, tr, st)?
+    Ok(Tables(jobs: store.finish(mut d, take jobs)?, order_ids: store.finish(mut d, take ids)?,
+        queue: store.finish(mut d, take queue)?, retry_due: store.finish(mut d, take due)?,
+        triggers: take tr, steps: take st, workers: take workers,
+        fanout: coordination.fanout.declare_tables(mut d)?,
+        outbox: coordination.outbox.declare_tables(mut d)?))
+}
+
+fn entries() -> runner.triggers.Entries {
+    let mut e = runner.triggers.empty_entries()
+    result.unwrap(coordination.delivery.allow(mut e, routes()))
+    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
+        dispatch)))))
+    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
+        confirm)))))
+    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.granted(code.describe(
+        charge)))))
+    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
+        probe)))))
+    take e
+}
+
+fn operator(c: runner.Caller) -> bool {
+    c.issuer == 2 && c.subject == b"fulfillment"
+}
+
+fn internal(c: runner.Caller) -> bool {
+    c.issuer == 0 && c.subject == b"workflow"
+}
+
+fn get_queue(tx: store.Tx, h: Tables) -> Queue {
+    if let Some(q) = result.unwrap(store.fetch(tx, h.queue, 0u64)) {
+        return clone(q)
+    }
+    Queue(next: 1, head: 1, pool: reservation.quota.Pool(free: 3, held: 0, active: 0, capacity: 3))
+}
+
+fn arm(mut tx: store.Tx, h: Tables) {
+    let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(), result.unwrap(
+        runner.triggers.transact(code.describe(dispatch))), (), AfterCommit))
+}
+
+fn stage(mut tx: store.Tx, h: Tables, terms: Terms, status: Bytes) -> Result[u64, ()] {
+    Ok(coordination.outbox.stage(mut tx, h.outbox, h.workers, routes(), terms.namespace,
+        workflow_engine_core.fulfillment.encode(terms.job), Some(clone(status)),
+        coordination.outbox.Route(send_to: address("partner", "receive"), lookup: address("partner",
+        "lookup"), backoff_ms: 1000)) ?=> |_| ())
+}
+
+fn submit(mut tx: store.Tx, h: Tables, c: runner.Caller, take terms: Terms) -> Result[Admission,
+    ()] {
+    if !operator(c) || terms.namespace != c.subject || terms.account != b"desk-eur" || terms.job ==
+        0 || terms.amount == 0 {
+        return Error(())
+    }
+    if let Some(prior) = store.fetch(tx, h.jobs, terms.job) ?=> |_| () {
+        if prior.receipt.terms != terms {
+            return Error(())
+        }
+        return Ok(clone(prior.receipt))
+    }
+    let mut q = get_queue(tx, h)
+    let r = workflow_engine_core.fulfillment.Admission(terms: clone(terms), ordinal: q.next)
+    store.put(mut tx, h.order_ids, q.next, terms.job) ?=> |_| ()
+    q.next = option.unwrap(int.checked_add(q.next, 1u64))
+    store.put(mut tx, h.queue, 0u64, q) ?=> |_| ()
+    let expiry = option.unwrap(int.checked_add(store.info(mut tx).at, 60000u64))
+    store.put(mut tx, h.jobs, terms.job, Job(receipt: clone(r), phase: Queued, expires: expiry,
+        slot: None, run: None, original: list.new(), charge: None, tracking: None, generation: 0,
+        probes: 0, recovery: false, redriven: list.new())) ?=> |_| ()
+    let _ = stage(mut tx, h, terms, b"Accepted")?
+    arm(mut tx, h)
+    Ok(take r)
+}
+
+fn change(mut tx: store.Tx, mut q: Queue, mut job: Job, cmd: reservation.quota.Command) -> Result[
+    (), ()] {
+    match reservation.quota.transition(q.pool, job.slot, workflow_engine_core.fulfillment.slot(
+        job.receipt.terms, job.expires), cmd, store.info(mut tx).at) ?=> |_| () {
+        Apply(take next, take row, _) => {
+            q.pool = take next;
+            job.slot = Some(take row)
+        },
+        Replay(_) => ()
+    }
+    Ok(())
+}
+
+fn dispatch(mut tx: store.Tx, h: Tables, c: runner.Caller, take _arg: ()) -> Result[(), ()] {
+    if !internal(c) {
+        return Error(())
+    }
+    let mut q = get_queue(tx, h)
+    if q.pool.free == 0 || q.head == q.next {
+        return Ok(())
+    }
+    let id = option.unwrap(result.unwrap(store.fetch(tx, h.order_ids, q.head)))
+    let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, id)))
+    change(mut tx, mut q, mut j, Phase(Reserve))?
+    q.head += 1
+    if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state ==
+        Prepared {
+        j.phase = Prepared
+        let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(), result.unwrap(
+            runner.triggers.transact(code.describe(confirm))), id, AfterCommit))
+    } else {
+        j.phase = Expired
+    }
+    store.put(mut tx, h.jobs, id, j) ?=> |_| ()
+    store.put(mut tx, h.queue, 0u64, q) ?=> |_| ()
+    if q.pool.free > 0 && q.head < q.next {
+        arm(mut tx, h)
+    }
+    Ok(())
+}
+
+fn schedule(mut tx: store.Tx, h: Tables, mut j: Job, lookup: bool) {
+    let cmd = Call(terms: clone(j.receipt.terms), original: if lookup {
+        Some(clone(j.original))
+    } else {
+        None
+    }, generation: j.generation)
+    let run = result.unwrap(runner.steps.schedule(mut tx, h.steps, entries(), result.unwrap(
+        runner.triggers.granted(code.describe(charge))), cmd, 2, AfterCommit))
+    if !lookup {
+        j.original = result.unwrap(runner.steps.outside_key(runner.steps.StepId(run, index: 0)))
+    }
+    j.run = Some(run)
+}
+
+fn confirm(mut tx: store.Tx, h: Tables, c: runner.Caller, take id: u64) -> Result[(), ()] {
+    if !internal(c) {
+        return Error(())
+    }
+    let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, id)))
+    if j.phase != Prepared {
+        return Ok(())
+    }
+    let mut q = get_queue(tx, h)
+    if store.info(mut tx).at >= j.expires {
+        change(mut tx, mut q, mut j, Phase(Void(Deadline)))?
+        j.phase = Expired
+        arm(mut tx, h)
+    } else {
+        change(mut tx, mut q, mut j, Phase(Commit))?
+        j.phase = Charging
+        schedule(mut tx, h, mut j, false)
+    }
+    store.put(mut tx, h.jobs, id, j) ?=> |_| ()
+    store.put(mut tx, h.queue, 0u64, q) ?=> |_| ()
+    Ok(())
+}
+
+fn probe(mut tx: store.Tx, h: Tables, c: runner.Caller, take key: (u64, u64)) -> Result[(), ()] {
+    if !internal(c) {
+        return Error(())
+    }
+    let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, key.0)))
+    if j.phase == Reconcile && j.generation == key.1 && j.probes < 3 {
+        j.probes += 1
+        schedule(mut tx, h, mut j, true)
+        store.put(mut tx, h.jobs, key.0, j) ?=> |_| ()
+    }
+    Ok(())
+}
+
+fn recover(mut tx: store.Tx, h: Tables, c: runner.Caller, take key: (u64, runner.triggers.Id,
+    u64)) -> Result[(), ()] {
+    if !operator(c) {
+        return Error(())
+    }
+    let Some(j) = store.fetch(tx, h.jobs, key.0) ?=> |_| () else {
+        return Error(())
+    }
+    if j.run != Some(key.1) || j.generation != key.2 {
+        return Error(())
+    }
+    let Some(p) = runner.triggers.fetch_pending(tx, h.triggers, key.1) ?=> |_| () else {
+        return Error(())
+    }
+    let Some(InDoubt(..)) = runner.triggers.parked_by(p) else {
+        return Error(())
+    }
+    let mut authorized: Job = clone(j)
+    authorized.recovery = true
+    store.put(mut tx, h.jobs, key.0, authorized) ?=> |_| ()
+    runner.triggers.release(mut tx, h.triggers, key.1, None) ?=> |_| ()
+    Ok(())
+}

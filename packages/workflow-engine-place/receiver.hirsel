@@ -1,0 +1,259 @@
+// Each fixture process has its own Store, bearer and logical receiver name.
+type Tables: shareable + send {
+    targets: coordination.fanout.Tables,
+    partner: coordination.outbox.Tables,
+    charges: store.Table[(Bytes, u64), workflow_engine_core.fulfillment.Charge],
+    effects: store.Table[Bytes, u64]
+}
+
+fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
+    let charges = store.declare_table(mut d, "psp_receipts", (std.codec.key_of() : std.codec.Key[(
+        Bytes, u64)]), (std.codec.of() : std.codec.Codec[workflow_engine_core.fulfillment.Charge]))?
+    let effects = store.declare_table(mut d, "applied_effects", std.codec.key_bytes(),
+        std.codec.of_u64())?
+    Ok(Tables(targets: coordination.fanout.declare_tables(mut d)?,
+        partner: coordination.outbox.declare_tables(mut d)?, charges: store.finish(mut d,
+        take charges)?, effects: store.finish(mut d, take effects)?))
+}
+
+type Auth: send {
+    bearer: Bytes,
+    local: Bytes
+}
+
+fn mint(seed: Auth, _h: Tables, _a: ()) -> Result[Auth, Capacity] {
+    Ok(Auth(bearer: clone(seed.bearer), local: clone(seed.local)))
+}
+
+fn bind_user(a: Auth, key: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+    if key != a.bearer {
+        return Error(Rejected)
+    }
+    Ok(runner.BoundCaller(caller: store.Caller(issuer: 3, subject: b"fulfillment"),
+        expires_at_ms: None))
+}
+
+fn principal(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
+    let mut auth: Bytes = b"Bearer "
+    list.append(mut auth, a.bearer)
+    let mut verified = false
+    let mut key: Option[Bytes] = None
+    for header in req.headers {
+        if header.0 == "authorization" {
+            if verified || header.1 != auth {
+                return Error(())
+            }
+            verified = true
+        } else if header.0 == "idempotency-key" {
+            let n = list.len(header.1)
+            if key != None || n < 4 || header.1[0] != 34u8 || header.1[n - 1] != 34u8 {
+                return Error(())
+            }
+            key = std.hex.decode(list.slice(header.1, 1, n - 1))
+        }
+    }
+    if !verified {
+        return Error(())
+    }
+    let Some(take original) = take key else {
+        return Error(())
+    }
+    Ok(runner.Claimed(caller: store.Caller(issuer: 3, subject: b"fulfillment"),
+        key: string.into_bytes(std.hex.encode(original))))
+}
+
+fn claim(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
+    let identity = principal(a, req)?
+    let input: coordination.delivery.Wire = std.json.decode_typed(result.unwrap(std.json.typed()),
+        clone(req.body), 32768) ?=> |_| ()
+    match input.operation {
+        Notify(n) if n.producer == identity.caller.subject && n.target == a.local => Ok(
+            take identity),
+        Publish(p) if p.writer == identity.caller.subject && a.local == b"partner" => Ok(
+            take identity),
+        _ => Error(())
+    }
+}
+
+fn verify(_tx: store.Tx, _h: Tables, c: runner.Caller, wire: coordination.delivery.Wire) -> Result[
+    (), ()] {
+    if c.issuer != 3 || c.subject != b"fulfillment" {
+        return Error(())
+    }
+    match wire.operation {
+        Notify(n) if n.producer == c.subject => Ok(()),
+        Publish(p) if p.writer == c.subject => Ok(()),
+        _ => Error(())
+    }
+}
+
+fn receive(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
+    take req: coordination.delivery.Wire) -> Result[coordination.delivery.Proof, ()] {
+    match req.operation {
+        Notify(n) => Ok(coordination.fanout.receive(mut tx, h.targets, proof, n.target, n,
+            scoped fn(mut t: store.Tx, notice: coordination.delivery.Notice) -> Result[Option[
+            Bytes], store.Error] {
+            let id = workflow_engine_core.fulfillment.encode(notice)
+            let previous = store.fetch(t, h.effects, id)?
+            if previous != None {
+                return Error(MigrationFault)
+            }
+            store.put(mut t, h.effects, id, 1u64)?
+            Ok(None)
+        }) ?=> |_| ()),
+        Publish(p) => Ok(coordination.outbox.publish(mut tx, h.partner, proof, p) ?=> |_| ()),
+        _ => Error(())
+    }
+}
+
+fn lookup(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
+    take req: coordination.delivery.Wire) -> Result[coordination.delivery.Proof, ()] {
+    match req.operation {
+        Notify(n) => Ok(coordination.fanout.lookup(tx, h.targets, proof, n.target, n) ?=> |_| ()),
+        Publish(p) => Ok(coordination.outbox.lookup(tx, h.partner, proof, p) ?=> |_| ()),
+        _ => Error(())
+    }
+}
+
+type Query: codec + send {
+    terms: workflow_engine_core.fulfillment.Terms,
+    original: Bytes
+}
+
+fn psp_claim(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
+    if a.local != b"psp" {
+        return Error(())
+    }
+    principal(a, req)
+}
+
+fn charge_claim(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
+    let identity = psp_claim(a, req)?
+    let q: Query = std.json.decode_typed(result.unwrap(std.json.typed()), clone(req.body),
+        32768) ?=> |_| ()
+    if string.as_bytes(std.hex.encode(q.original)) != identity.key {
+        return Error(())
+    }
+    Ok(take identity)
+}
+
+fn psp_verify(_tx: store.Tx, _h: Tables, c: runner.Caller, q: Query) -> Result[(), ()] {
+    if c.issuer != 3 || c.subject != q.terms.namespace || q.terms.account != b"desk-eur" ||
+        q.terms.amount == 0 || list.len(q.original) == 0 {
+        return Error(())
+    }
+    Ok(())
+}
+
+fn status(mut tx: store.Tx, h: Tables, p: inbox.Verified, take q: Query) -> Result[
+    workflow_engine_core.fulfillment.Charge, ()] {
+    let Some(receipt) = store.fetch(tx, h.charges, ((clone(inbox.subject(p)) : Bytes),
+        q.terms.job)) ?=> |_| () else {
+        return Error(())
+    }
+    if !workflow_engine_core.fulfillment.matches(q.terms, q.original, receipt) {
+        return Error(())
+    }
+    Ok(clone(receipt))
+}
+
+fn charge(mut tx: store.Tx, h: Tables, p: inbox.Verified, take q: Query) -> Result[
+    workflow_engine_core.fulfillment.Charge, ()] {
+    let id: (Bytes, u64) = (clone(inbox.subject(p)), q.terms.job)
+    if let Some(existing) = store.fetch(tx, h.charges, id) ?=> |_| () {
+        if !workflow_engine_core.fulfillment.matches(q.terms, q.original, existing) {
+            return Error(())
+        }
+        return Ok(clone(existing))
+    }
+    let receipt = workflow_engine_core.fulfillment.Charge(terms: clone(q.terms), key: clone(
+        q.original), approved: q.terms.token != b"decline")
+    store.put(mut tx, h.charges, id, receipt) ?=> |_| ()
+    Ok(take receipt)
+}
+
+fn endpoint(name: String, path: String) -> coordination.delivery.EndpointPolicy {
+    coordination.delivery.EndpointPolicy(op: string.from(name), path: string.from(path),
+        body_max: 32768, arg_max: 262144, deadline_ms: 5000, steps: runner.DEFAULT_STEPS,
+        retention_ms: 5500, keys_max: 1024, principal_keys_max: 1024, claim_bytes: 262144,
+        claim_steps: runner.DEFAULT_STEPS)
+}
+
+fn psp_entry(name: String, path: String, take entry: Bytes) -> runner.HttpBinding {
+    let mut fields: List[runner.FieldSource] = list.new()
+    list.push(mut fields, runner.FieldSource(field: "terms", source: Body))
+    list.push(mut fields, runner.FieldSource(field: "original", source: Body))
+    runner.HttpBinding(op: string.from(name), method: Post, path: string.from(path),
+        entry: take entry, fields: take fields, mode: Keyed, ok_status: 200, error_status: 409,
+        body_max: 32768, arg_max: 262144, deadline_ms: 5000, steps: runner.DEFAULT_STEPS)
+}
+
+fn rule(f: StaticFn[fn(Auth, runner.ClaimRequest) -> Result[runner.Claimed, ()] waits]) ->
+    runner.KeyedRule[Auth] {
+    let mut headers: List[String] = list.new()
+    list.push(mut headers, "authorization")
+    list.push(mut headers, "idempotency-key")
+    runner.KeyedRule(claim: runner.Claim(f, headers: take headers, claim_bytes: 262144,
+        claim_steps: runner.DEFAULT_STEPS), retention_ms: 5500, keys_max: 1024,
+        principal_keys_max: 1024)
+}
+
+fn register(mut r: runner.Registry[Auth, Tables]) -> Result[(), runner.RegisterError] {
+    coordination.delivery.bind(mut r, endpoint("receive", "/receive"), code.describe(claim),
+        code.describe(verify), code.describe(receive))?
+    coordination.delivery.bind(mut r, endpoint("lookup", "/lookup"), code.describe(claim),
+        code.describe(verify), code.describe(lookup))?
+    inbox.bind(mut r, code.describe(psp_verify), code.describe(charge), scoped fn(
+        take entry: Bytes) -> runner.HttpBinding {
+        psp_entry("charge", "/charge", take entry)
+    }, rule(code.describe(charge_claim)), 262144, runner.DEFAULT_STEPS)?
+    inbox.bind(mut r, code.describe(psp_verify), code.describe(status), scoped fn(
+        take entry: Bytes) -> runner.HttpBinding {
+        psp_entry("status", "/status", take entry)
+    }, rule(code.describe(psp_claim)), 262144, runner.DEFAULT_STEPS)
+}
+
+fn http_config() -> std.http.Config {
+    let (budget_log, _) = provide.stderr(bytes 0, None)
+    std.http.Config(ingress: list.new(), sockets_max: 2u64, http_max: 2u64, upgrades_max: 0u64,
+        conns_max: 2u64, ip_sockets_max: 2u64, refuse_max: 1u64, refuse_ms: 1000u64,
+        inbox_cap: 8u64, head_max: 8192u64, fields_max: 64u64, pipeline_max: 8192u64,
+        body_inline: 16384u64, body_max: 16384, out_cap: 1024u64, handler_bytes: 1048576u64,
+        budget_log, first_head_ms: 1000u64, idle_ms: 2000u64, head_ms: 1000u64, body_ms: 1000u64,
+        handler_ms: 2000u64, write_ms: 1000u64, drain_ms: 100u64, linger_ms: 5u64,
+        drain_max: 1024u64, streams_max: 0u64, state_max: 0u64, reads_max: 0u64, heartbeat_ms: 0u64,
+        lease: std.stream.DEFAULT_LEASE)
+}
+
+pub fn launch(d: Dir, net: Net, c: Clock, r: Random, tasks: Tasks, take stop: Receiver[()],
+    bearer: Bytes, local: Bytes, port: u16) -> Result[runner.Ended, runner.MainError] waits {
+    let (take listener, _) = host.listen(net, Addr(ip: V4(0x7f000001u32), port), 16) ?=> |_| Usage(
+        Exit(status: 2))
+    let http = http_config()
+    let (take front, take owner) = result.unwrap(runner.local_http_front(take listener, tasks, c,
+        http, runner.FrontFunding(frame_limit: 32768, group_bytes: 4194304, reader_bytes: 262144,
+        writer_bytes: 131072, service_bytes: 262144)))
+    let g = Auth(bearer: clone(bearer), local: clone(local))
+    let grants = runner.HttpGrants(check: runner.wire(code.describe(bind_user), 8192,
+        runner.DEFAULT_STEPS), bind: runner.Mint(seed: Auth(bearer: clone(bearer), local: clone(
+        local)), mint: mint, mint_bytes: 8192, mint_steps: runner.DEFAULT_STEPS), claim: Some(
+        runner.Mint(seed: take g, mint: mint, mint_bytes: 8192, mint_steps: runner.DEFAULT_STEPS)))
+    let mut settings = store.default_settings()
+    settings.resident_limit = Some(16777216)
+    let conf = runner.HttpPlaceConfig(backing: runner.disk_backing(d),
+        options: store.writer_opening(Directory, 67108864, settings), selection: Reopen,
+        place: code.describe(register), schema: code.describe(schema), on_migrate: None,
+        front: take front, raw: std.router.builder(), managed: list.new(), http: take http,
+        relay: runner.RelayConfig(http_max: 2, sends_max: 2, positions_max: 2, arg_max: 262144),
+        grants: Some(take grants), triggers: None, clock: c, tasks, random: r, n_place: 4194304,
+        allowances: runner.HttpAllowances(publisher_bytes: Some(8388608), server_bytes: Some(
+        50331648), state_bytes: Some(4194304), request_bytes: Some(1048576), frame_bytes: Some(
+        65536), stream_queue: Some(4)))
+    let ended = runner.operate_http(take conf, take stop)
+    let _ = take owner
+    match take ended {
+        Ok(()) => Ok(Stopped(None)),
+        Error(PlaceStart(take reason)) => Error(Start(take reason)),
+        Error(_) => Error(Usage(Exit(status: 3)))
+    }
+}

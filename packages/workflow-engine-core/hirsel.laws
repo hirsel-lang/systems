@@ -1,0 +1,9 @@
+hirsel.laws 1
+hirsel.ai/workflow_engine_core@1/laws/burst_and_conflict src=7aab4dcc112fec6b sig=d1f11431a1caa49a run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/checker_rejects_corrupted_evidence src=05114a58459fd15c sig=cc399e6f98c1ae2a run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/crashed_charge_uses_original_receipt src=806db9325e9db0d3 sig=aba00ca8dc2c5764 run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/deadline_and_decline_retire_slots src=716303e114319d61 sig=bafd9df3595c095c run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/missing_dispatch_run_or_drain_fails_the_cut src=a55d12293029a2d7 sig=0ed3672fe87d9834 run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/redrive_preserves_warehouse_and_original_key src=8e6bf210b9eb620b sig=9d60d8d840884d34 run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/laws/stale_snapshot_and_request_hold src=cfb8b62e1d3887a4 sig=83f5bc65ff66a170 run=5ffc56bae06a36d7 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_core@1/schedules/bounded_two_job_schedules src=535927e2532ab60a sig=19e57939c50dd534 run=5ffc56bae06a36d7 bug=- oracle=- rows=pending

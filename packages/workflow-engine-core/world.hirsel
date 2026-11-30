@@ -1,0 +1,568 @@
+pub type Script: codec + key = Happy | Crash | Poison | Stale | Burst | Drift
+
+pub type Run: codec + key {
+    store_hi: u64,
+    store_lo: u64,
+    branch: u32,
+    version: u64,
+    index: u64
+}
+
+pub type StepId: codec + key {
+    run: Run,
+    index: u64
+}
+
+pub type Journal: codec + key = Empty | Started(Bytes) | Finished(Bytes, fulfillment.Charge)
+
+pub type Hold: codec + key = InDoubt(StepId) | Request(u64, u64, Bytes, Bytes) | Deadline
+
+pub type Work: codec + key = Dispatch | Confirm | Start | Send | Reply | Reopen | ReleaseDoubt
+    | Lookup | Fold | Deliver | Parked | Done
+
+pub type TargetState: codec + key = Due | Sent | Applied | Acked | DLQ
+
+pub type Target: codec + key {
+    name: String,
+    receiver_key: Bytes,
+    generation: u64,
+    sends: u64,
+    attempts: u64,
+    acks: u64,
+    applies: u64,
+    disposition: TargetState,
+    due_ms: u64,
+    reason: Option[String],
+    receipt: Option[Bytes],
+    dead_history: List[String]
+}
+
+pub type Pair: codec + key {
+    version: u64,
+    value: String
+}
+
+pub type CAS: codec + key = Waiting | Applied | Replayed | Stale | Conflict
+
+pub type DeliveryAttempt: codec + key {
+    job: u64,
+    target: String,
+    key: Bytes,
+    generation: u64,
+    at: u64
+}
+
+pub type Comparison: codec + key {
+    sent: Pair,
+    before: Option[Pair],
+    after: Option[Pair]
+}
+
+pub type Partner: codec + key {
+    high_water: u64,
+    pending: Option[Pair],
+    flight: Option[Pair],
+    delayed: Option[Pair],
+    last_attempt: Option[Pair],
+    sink: Option[Pair],
+    disposition: CAS,
+    ack: Option[Pair],
+    drain: bool,
+    staged: List[Pair],
+    comparisons: List[Comparison],
+    writes: List[Pair]
+}
+
+pub type Job: codec + key {
+    id: u64,
+    terms: fulfillment.Terms,
+    ordinal: u64,
+    slot: Option[reservation.quota.Row],
+    work: Work,
+    step_id: Option[StepId],
+    attempt: u64,
+    journal: Journal,
+    hold: Option[Hold],
+    terminal_outcome: Option[String],
+    provider_key: Bytes,
+    sends: u64,
+    lookups: u64,
+    charge_receipt: Option[fulfillment.Charge],
+    targets: List[Target],
+    tracking: Option[Bytes],
+    partner: Partner
+}
+
+pub type Event: codec + key {
+    tick: u64,
+    job: u64,
+    kind: String,
+    before: Work,
+    after: Work
+}
+
+pub type Effect: codec + key {
+    job: u64,
+    target: String,
+    key: Bytes
+}
+
+pub type Failure: codec + key {
+    tick: u64,
+    job: u64,
+    key: String,
+    expected: String,
+    observed: String
+}
+
+pub type World: codec {
+    tick: u64,
+    now_ms: u64,
+    script: Script,
+    cursor: u64,
+    submissions: u64,
+    pool: reservation.quota.Pool,
+    admissions: List[fulfillment.Admission],
+    queue: List[u64],
+    runs: List[StepId],
+    attempts: List[DeliveryAttempt],
+    jobs: List[Job],
+    provider: List[fulfillment.Charge],
+    effects: List[Effect],
+    events: List[Event],
+    poison: bool,
+    stale_released: bool,
+    burst_peak: bool,
+    first_failure: Option[Failure]
+}
+
+pub fn fresh(s: Script) -> World {
+    World(tick: 0, now_ms: 0, script: clone(s), cursor: 0, submissions: 0,
+        pool: reservation.quota.Pool(free: 3, held: 0, active: 0, capacity: 3),
+        admissions: list.new(), queue: list.new(), runs: list.new(), attempts: list.new(),
+        jobs: list.new(), provider: list.new(), effects: list.new(), events: list.new(),
+        poison: s == Poison, stale_released: false, burst_peak: false, first_failure: None)
+}
+
+pub fn event(mut w: World, id: u64, kind: String, before: Work, after: Work) {
+    w.tick += 1
+    list.push(mut w.events, Event(tick: w.tick, job: id, kind: string.from(kind), before: clone(
+        before), after: clone(after)))
+}
+
+fn stage(mut p: Partner, value: String) {
+    let version = option.unwrap(int.checked_add(p.high_water, 1u64))
+    let pair = Pair(version, value: string.from(value))
+    p.high_water = version
+    p.pending = Some(clone(pair))
+    p.drain = true
+    list.push(mut p.staged, take pair)
+}
+
+pub fn admit(mut w: World, terms: fulfillment.Terms) -> Option[fulfillment.Admission] {
+    w.submissions += 1
+    for receipt in w.admissions {
+        if receipt.terms.job == terms.job && receipt.terms.namespace == terms.namespace {
+            return if receipt.terms == terms {
+                Some(clone(receipt))
+            } else {
+                None
+            }
+        }
+    }
+    let ordinal = list.len(w.admissions) + 1
+    let receipt = fulfillment.Admission(terms: clone(terms), ordinal)
+    list.push(mut w.admissions, clone(receipt))
+    list.push(mut w.queue, terms.job)
+    let mut p = Partner(high_water: 0, pending: None, flight: None, delayed: None,
+        last_attempt: None, sink: None, disposition: Waiting, ack: None, drain: false,
+        staged: list.new(), comparisons: list.new(), writes: list.new())
+    stage(mut p, "Accepted")
+    list.push(mut w.jobs, Job(id: terms.job, terms: clone(terms), ordinal, slot: None,
+        work: Dispatch, step_id: None, attempt: 0, journal: Empty, hold: None,
+        terminal_outcome: None, provider_key: list.new(), sends: 0, lookups: 0,
+        charge_receipt: None, targets: list.new(), tracking: None, partner: take p))
+    Some(take receipt)
+}
+
+pub fn init(script: Script) -> World {
+    let mut w = fresh(script)
+    if script != Burst {
+        let _ = admit(mut w, fulfillment.terms(41))
+        event(mut w, 41, "Accepted order 41", Dispatch, Dispatch)
+    }
+    take w
+}
+
+fn quota_change(mut pool: reservation.quota.Pool, mut j: Job, cmd: reservation.quota.Command,
+    now: u64) {
+    match result.unwrap(reservation.quota.transition(pool, j.slot, fulfillment.slot(j.terms, 60000),
+        cmd, now)) {
+        Apply(take next, take row, _) => {
+            pool = take next;
+            j.slot = Some(take row)
+        },
+        Replay(_) => (),
+    }
+}
+
+fn target(j: Job, name: String) -> Target {
+    let key = fulfillment.encode(((clone(j.terms.namespace) : Bytes), j.id, string.from(name)))
+    Target(name: string.from(name), receiver_key: take key, generation: 0, sends: 0, attempts: 0,
+        acks: 0, applies: 0, disposition: Due, due_ms: 0, reason: None, receipt: None,
+        dead_history: list.new())
+}
+
+pub fn lookup(receipts: List[fulfillment.Charge], key: Bytes) -> Option[fulfillment.Charge] {
+    for r in receipts {
+        if r.key == key {
+            return Some(clone(r))
+        }
+    }
+    None
+}
+
+pub fn cas(mut p: Partner, pair: Pair) {
+    let before: Option[Pair] = clone(p.sink)
+    compare(mut p, pair)
+    list.push(mut p.comparisons, Comparison(sent: clone(pair), before: take before, after: clone(
+        p.sink)))
+}
+
+fn compare(mut p: Partner, pair: Pair) {
+    p.last_attempt = Some(clone(pair))
+    if let Some(current) = p.sink {
+        if pair.version < current.version {
+            p.disposition = Stale;
+            return
+        }
+        if pair.version == current.version {
+            p.disposition = if pair == current {
+                Replayed
+            } else {
+                Conflict
+            }
+            return
+        }
+    }
+    p.disposition = Applied
+    p.sink = Some(clone(pair))
+    list.push(mut p.writes, clone(pair))
+}
+
+fn drain(mut p: Partner, capture: bool) -> String {
+    if let Some(sent) = (clone(p.ack) : Option[Pair]) {
+        if p.pending == Some(clone(sent)) && p.sink == Some(clone(sent)) {
+            p.pending = None;
+            p.drain = false
+        }
+        p.ack = None
+        return "Fenced publication acknowledgment"
+    }
+    if let Some(sent) = (clone(p.flight) : Option[Pair]) {
+        cas(mut p, sent)
+        p.ack = Some(clone(sent))
+        p.flight = None
+        return "Partner compared version and content"
+    }
+    let value: Pair = option.unwrap(clone(p.pending))
+    p.flight = Some(clone(value))
+    if capture && value.version == 1 && p.delayed == None {
+        p.delayed = Some(clone(value))
+    }
+    "Emitted status snapshot"
+}
+
+pub fn redrive(mut w: World, generation: u64) {
+    if list.len(w.jobs) == 0 || list.len(w.jobs[0].targets) != 3 {
+        return
+    }
+    let old: Work = clone(w.jobs[0].work)
+    if w.jobs[0].targets[2].disposition == DLQ && w.jobs[0].targets[2].generation == generation {
+        w.jobs[0].targets[2].generation = option.unwrap(int.checked_add(generation, 1u64))
+        w.jobs[0].targets[2].attempts = 0
+        w.jobs[0].targets[2].due_ms = w.now_ms
+        w.jobs[0].targets[2].disposition = Due
+        w.jobs[0].targets[2].reason = None
+        w.jobs[0].work = Deliver
+        w.poison = false
+        event(mut w, 41, "Redrove analytics under its original receiver key", old, Deliver)
+    }
+}
+
+fn delivery(mut w: World, mut j: Job, first: u64) -> Option[String] {
+    for ix in 0u64 .. list.len(j.targets) {
+        let i = (first + ix) % list.len(j.targets)
+        let t: Target = clone(j.targets[i])
+        match t.disposition {
+            Due if t.due_ms <= w.now_ms => {
+                list.push(mut w.attempts, DeliveryAttempt(job: j.id, target: string.from(t.name),
+                    key: clone(t.receiver_key), generation: t.generation, at: w.now_ms))
+                j.targets[i].sends += 1
+                j.targets[i].attempts += 1
+                j.targets[i].disposition = Sent
+                return Some("Sent target event")
+            },
+            Sent => {
+                if (w.poison && t.name == "analytics") || (w.script == Poison && t.name ==
+                    "receipt_email" && t.sends == 1) {
+                    j.targets[i].reason = Some("Receiver refused before application")
+                    if t.attempts >= 3 {
+                        j.targets[i].disposition = DLQ
+                        list.push(mut j.targets[i].dead_history, string.from(
+                            "Receiver refused before application"))
+                        return Some("Analytics exhausted three attempts")
+                    }
+                    j.targets[i].due_ms = w.now_ms + 1000 * t.attempts
+                    j.targets[i].disposition = Due
+                    return Some("Armed target retry")
+                }
+                let mut exists = false
+                for e in w.effects {
+                    if e.key == t.receiver_key {
+                        exists = true
+                    }
+                }
+                if !exists {
+                    list.push(mut w.effects, Effect(job: j.id, target: string.from(t.name),
+                        key: clone(t.receiver_key)))
+                    j.targets[i].applies += 1
+                }
+                j.targets[i].receipt = Some(clone(t.receiver_key))
+                j.targets[i].disposition = Applied
+                return Some("Receiver committed effect and receipt")
+            },
+            Applied => {
+                j.targets[i].acks += 1
+                j.targets[i].disposition = Acked
+                if t.name == "warehouse" {
+                    j.tracking = Some(clone(t.receiver_key));
+                    stage(mut j.partner, "Shipped")
+                }
+                return Some("Folded target receipt")
+            },
+            _ => (),
+        }
+    }
+    if j.partner.drain {
+        return Some(drain(mut j.partner, false))
+    }
+    for t in j.targets {
+        if t.disposition != Acked && t.disposition != DLQ {
+            return None
+        }
+    }
+    j.work = Done
+    Some("All workflow obligations settled")
+}
+
+pub fn identity() -> Bytes {
+    b"\x02hirsel%2Eai%2Fworkflow_engine_place@1/main/send_charge(hirsel%2Eai%2Fworkflow_engine_place@1/main/PspGrant,core@1/core/List[u8],take hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Terms)waits->core@1/core/Result[hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Observation,()]"
+}
+
+fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option[String] {
+    if j.work == Done || j.work == Parked {
+        return None
+    }
+    if (w.script == Stale || publish) && j.partner.drain {
+        return Some(drain(mut j.partner, w.script == Stale))
+    }
+    if w.script == Stale && j.partner.high_water == 2 && j.partner.delayed != None {
+        if !w.stale_released {
+            return None
+        }
+        let delayed = option.unwrap(replace(mut j.partner.delayed, None))
+        cas(mut j.partner, delayed)
+        return Some("Delayed v1 reached the v2 sink")
+    }
+    match j.work {
+        Dispatch => {
+            if w.pool.free == 0 {
+                return None
+            }
+            if list.len(w.queue) == 0 || w.queue[0] != j.id {
+                return None
+            }
+            let _ = list.remove(mut w.queue, 0)
+            quota_change(mut w.pool, mut j, Phase(Reserve), w.now_ms);
+            if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state ==
+                Prepared {
+                j.work = Confirm
+            } else {
+                j.work = Parked;
+                j.hold = Some(Deadline)
+            }
+            Some("Settled reserve request")
+        },
+        Confirm => {
+            if w.now_ms >= 60000 {
+                quota_change(mut w.pool, mut j, Phase(Void(Deadline)), w.now_ms)
+                j.work = Parked;
+                j.hold = Some(Deadline)
+                return Some("Prepare deadline freed the held slot before confirmation")
+            }
+            quota_change(mut w.pool, mut j, Phase(Commit), w.now_ms)
+            let id = StepId(run: Run(store_hi: 1, store_lo: 1, branch: 0, version: w.tick + 1,
+                index: 0), index: 0)
+            list.push(mut w.runs, clone(id))
+            j.provider_key = fulfillment.encode(id);
+            j.step_id = Some(take id);
+            j.attempt = 1;
+            j.work = Start
+            Some("Confirmed slot and scheduled keyed run")
+        },
+        Start => {
+            j.journal = Started(fulfillment.fingerprint(j.terms, identity()));
+            j.work = Send;
+            Some("Recorded Started")
+        },
+        Send => {
+            j.sends += 1
+            if lookup(w.provider, j.provider_key) == None {
+                list.push(mut w.provider, fulfillment.Charge(terms: clone(j.terms), key: clone(
+                    j.provider_key), approved: j.terms.token != b"decline"))
+            }
+            j.work = if w.script == Crash {
+                Reopen
+            } else {
+                Reply
+            }
+            Some("Provider committed charge")
+        },
+        Reply => finish_reply(mut w, mut j),
+        Lookup => finish_reply(mut w, mut j),
+        Reopen => {
+            j.attempt += 1;
+            j.hold = Some(InDoubt(option.unwrap(clone(j.step_id))));
+            j.work = ReleaseDoubt
+            Some("Reopened and parked InDoubt")
+        },
+        ReleaseDoubt => {
+            j.attempt += 1;
+            j.work = Lookup;
+            Some("Released original run for status lookup")
+        },
+        Fold => {
+            let Finished(expected, receipt) = (clone(j.journal) : Journal) else {
+                fail("missing Finished")
+            }
+            if w.script == Drift {
+                let mut changed: fulfillment.Terms = clone(j.terms);
+                changed.amount += 1
+                let actual = fulfillment.fingerprint(changed, identity())
+                if expected != actual {
+                    j.attempt += 1
+                    j.hold = Some(Request(j.attempt, 0, clone(expected), take actual));
+                    j.work = Parked
+                    return Some("Held incompatible charge payload")
+                }
+            }
+            j.charge_receipt = Some(clone(receipt))
+            quota_change(mut w.pool, mut j, Completed, w.now_ms)
+            if receipt.approved {
+                stage(mut j.partner, "Charged")
+                for name in["warehouse", "receipt_email", "analytics"] {
+                    let row = target(j, name);
+                    list.push(mut j.targets, take row)
+                }
+            } else {
+                stage(mut j.partner, "Declined")
+            }
+            for ri in 0u64 .. list.len(w.runs) {
+                if j.step_id == Some(clone(w.runs[ri])) {
+                    let _ = list.remove(mut w.runs, ri);
+                    break
+                }
+            }
+            j.terminal_outcome = Some("Returned");
+            j.work = Deliver
+            Some("Folded charge, released slot and staged deliveries")
+        },
+        Deliver => delivery(mut w, mut j, target_first),
+        _ => None,
+    }
+}
+
+pub fn next_due(w: World) -> Option[u64] {
+    let mut due: Option[u64] = None
+    for j in w.jobs {
+        for t in j.targets {
+            if t.disposition == Due && t.due_ms > w.now_ms {
+                if t.due_ms < (match due {
+                    Some(v) => v,
+                    None => 18446744073709551615u64
+                }) {
+                    due = Some(t.due_ms)
+                }
+            }
+        }
+    }
+    due
+}
+
+pub fn step(mut w: World) {
+    if w.first_failure != None {
+        return
+    }
+    if w.script == Burst && w.submissions < 7 {
+        let id = if w.submissions == 6 {
+            41u64
+        } else {
+            41 + w.submissions
+        }
+        let _ = admit(mut w, fulfillment.terms(id))
+        event(mut w, id, "Processed admission", Dispatch, Dispatch)
+        return
+    }
+    if w.script == Burst && !w.burst_peak && list.len(w.provider) == 3 {
+        w.burst_peak = true
+        event(mut w, 41, "Three outstanding PSP replies; three queued jobs", Reply, Reply)
+        return
+    }
+    let n = list.len(w.jobs)
+    for k in 0u64 .. n {
+        let i = (w.cursor + k) % n
+        if work_at(mut w, i, 0, false) {
+            return
+        }
+    }
+    if let Some(due) = next_due(w) {
+        w.now_ms = due;
+        event(mut w, 41, "Advanced to earliest due retry", Deliver, Deliver)
+    }
+}
+
+fn finish_reply(mut w: World, mut j: Job) -> Option[String] {
+    if w.script == Burst && !w.burst_peak {
+        return None
+    }
+    if j.work == Lookup {
+        j.lookups += 1
+    }
+    let Some(receipt) = lookup(w.provider, j.provider_key) else {
+        return None
+    }
+    if !fulfillment.matches(j.terms, j.provider_key, receipt) {
+        return None
+    }
+    let Started(digest) = (clone(j.journal) : Journal) else {
+        fail("missing Started")
+    }
+    j.journal = Finished(clone(digest), clone(receipt));
+    j.hold = None;
+    j.work = Fold
+    Some("Recorded verified PSP receipt")
+}
+
+// Execute one chosen worker or drain. The browser scheduler calls this same transition.
+pub fn work_at(mut w: World, i: u64, target_first: u64, publish: bool) -> bool {
+    let mut j: Job = clone(w.jobs[i])
+    let before: Work = clone(j.work)
+    if let Some(kind) = advance(mut w, mut j, target_first, publish) {
+        event(mut w, j.id, kind, before, j.work)
+        w.jobs[i] = take j
+        w.cursor = (i + 1) % list.len(w.jobs)
+        return true
+    }
+    false
+}

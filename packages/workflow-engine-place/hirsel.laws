@@ -1,0 +1,4 @@
+hirsel.laws 1
+hirsel.ai/workflow_engine_place@1/main/charge_fingerprint_uses_installed_callback_identity src=3e33a0d9ba4072b8 sig=9453c87fd113ea37 run=d1f2f4c5c8fda441 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_place@1/main/operator_scope src=b3a306168429437c sig=f7a455c02de1f726 run=d1f2f4c5c8fda441 bug=- oracle=- rows=pending
+hirsel.ai/workflow_engine_place@1/main/reopen_admission_prepare_confirm_and_fold src=9429b35fb5fe4ff2 sig=f00757f2eaec97dc run=aa75ab2775f5e821 bug=- oracle=- rows=pending

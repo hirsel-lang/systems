@@ -1,0 +1,383 @@
+type Call: codec + send {
+    terms: Terms,
+    original: Option[Bytes],
+    generation: u64
+}
+
+type Fold: codec + send {
+    call: Call,
+    run: runner.triggers.Id,
+    proof: Observation
+}
+
+type FixtureMode: codec + key + send = Normal | StopAfterJournal | ChangeOnReentry | VerifyResend
+
+type Inputs: send {
+    net: Net,
+    clock: Clock,
+    tasks: Tasks,
+    pem: Bytes,
+    bearer: Bytes,
+    fixture: FixtureMode,
+    operator_key: Bytes
+}
+
+type Grant: send = Worker(runner.TriggerContext, Tables, Inputs) | Bind(Bytes)
+
+fn address(place: String, operation: String) -> effect.place.PlaceRef {
+    effect.place.PlaceRef(place: string.from(place), operation: string.from(operation))
+}
+
+fn routes() -> coordination.delivery.Targets {
+    result.unwrap(coordination.delivery.targets(code.describe(deliver), code.describe(supervise)))
+}
+
+fn resolver(i: Inputs, a: effect.place.PlaceRef, b: effect.place.PlaceRef) -> (std.http_client.Pool,
+    effect.place.Resolver) {
+    let mut limits = std.http_client.limits(16384)
+    limits.conns_max = 1
+    limits.waiters_max = 1
+    limits.redirects = Return
+    let pool = result.unwrap(std.http_client.pool(i.net, i.clock, i.tasks, Roots(clone(i.pem)),
+        limits))
+    let mut r = effect.place.resolver(i.clock, 30000)
+    for route in[(clone(a) : effect.place.PlaceRef), (clone(b) : effect.place.PlaceRef)] {
+        let mut path = string.from("/")
+        string.push(mut path, route.place);
+        string.push(mut path, "/");
+        string.push(mut path, route.operation)
+        effect.place.grant(mut r, clone(route), result.unwrap(std.http_client.endpoint(
+            std.http_client.handle(pool), "https://127.0.0.1:17742")), take path, result.unwrap(
+            secret.seal(clone(i.bearer), "tls_send(127.0.0.1)")))
+    }
+    (take pool, take r)
+}
+
+type Query: codec + send {
+    terms: Terms,
+    original: Bytes
+}
+
+type PspGrant: send {
+    transport: effect.place.Resolver,
+    attempt_key: Bytes
+}
+
+fn psp(r: PspGrant, key: Bytes, terms: Terms, route: String) -> Observation waits {
+    let command = result.unwrap(effect.place.command(address("psp", route), (result.unwrap(
+        std.json.typed()) : std.json.Format[Query]), Query(terms: clone(terms), original: clone(
+        key))))
+    let wire_key: Bytes = if route == "status" {
+        workflow_engine_core.fulfillment.encode(((clone(key) : Bytes), (clone(
+            r.attempt_key) : Bytes)))
+    } else {
+        clone(key)
+    }
+    let Some(Ok(ack)) = effect.place.send(r.transport, wire_key, take command) else {
+        return NoProof
+    }
+    let Ok(proof) = std.json.decode_typed((result.unwrap(std.json.typed()) : std.json.Format[
+        workflow_engine_core.fulfillment.Charge]), clone(ack.body), 16384) else {
+        return NoProof
+    }
+    if workflow_engine_core.fulfillment.matches(terms, key, proof) {
+        Receipt(take proof)
+    } else {
+        NoProof
+    }
+}
+
+fn send_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] waits {
+    Ok(psp(r, key, terms, "charge"))
+}
+
+fn lookup_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] waits {
+    Ok(psp(r, key, terms, "status"))
+}
+
+fn reconcile(r: PspGrant, _key: Bytes, take q: Query) -> Result[Observation, ()] waits {
+    Ok(psp(r, q.original, q.terms, "status"))
+}
+
+fn body(mut ctx: runner.steps.Ctx[PspGrant], take request: (Call, bool)) -> Result[(),
+    runner.steps.StepError[()]] waits {
+    let cmd = view request.0
+    let id = runner.steps.next_id(ctx)
+    let proof = match cmd.original {
+        Some(saved) => {
+            let q = Query(terms: clone(cmd.terms), original: clone(saved))
+            match runner.steps.keyed(mut ctx, (clone(q) : Query), code.describe(reconcile)) {
+                Error(InDoubt(doubt)) => runner.steps.resolve_keyed(mut ctx, doubt, (clone(
+                    q) : Query), code.describe(reconcile), code.describe(reconcile))?,
+                other => (clone(other) : Result[Observation, runner.steps.StepError[()]])?
+            }
+        },
+        None => {
+            match runner.steps.keyed(mut ctx, (clone(cmd.terms) : Terms), code.describe(
+                send_charge)) {
+                Error(InDoubt(doubt)) if request.1 => runner.steps.resolve_keyed(mut ctx, doubt,
+                    (clone(cmd.terms) : Terms), code.describe(send_charge), code.describe(
+                    lookup_charge))?,
+                other => (clone(other) : Result[Observation, runner.steps.StepError[()]])?
+            }
+        },
+    }
+    runner.steps.transaction(mut ctx, Fold(call: clone(cmd), run: id.run, proof: take proof),
+        code.describe(fold))
+}
+
+// Only the loopback fixture grants a resend contract. Normal recovery calls resolve_keyed.
+fn check_unstarted(mut ctx: runner.steps.Ctx[PspGrant], take t: Terms) -> Result[(),
+    runner.steps.StepError[()]] waits {
+    let id = runner.steps.next_id(ctx)
+    let wrong = runner.steps.StepId(run: id.run, index: id.index + 1)
+    if let Error(StaleAttempt) = runner.steps.resend_keyed(mut ctx, wrong, 60000, (clone(
+        t) : Terms), code.describe(send_charge)) {} else {
+        fail("wrong step identifier admitted")
+    }
+    if let Error(InDoubt(_)) = runner.steps.resend_keyed(mut ctx, id, 60000, take t, code.describe(
+        send_charge)) {} else {
+        fail("unstarted resend admitted")
+    }
+    Ok(())
+}
+
+fn verified_resend(mut ctx: runner.steps.Ctx[PspGrant], take cmd: Call) -> Result[(),
+    runner.steps.StepError[()]] waits {
+    let id = runner.steps.next_id(ctx)
+    if let Error(InDoubt(_)) = runner.steps.resend_keyed(mut ctx, id, 0, (clone(cmd.terms) : Terms),
+        code.describe(send_charge)) {} else {
+        fail("expired resend admitted")
+    }
+    let proof = runner.steps.resend_keyed(mut ctx, id, 60000, (clone(cmd.terms) : Terms),
+        code.describe(send_charge))?
+    runner.steps.transaction(mut ctx, Fold(call: take cmd, run: id.run, proof: take proof),
+        code.describe(fold))
+}
+
+fn charge(g: Grant, c: runner.Caller, take cmd: Call) -> Result[(), Capacity] waits {
+    let Worker(ctx, h, input) = view g else {
+        fail("missing attempt grant")
+    }
+    if !internal(c) {
+        fail("charge issuer")
+    }
+    let (reader, snap) = result.unwrap(runner.trigger_snapshot(ctx))
+    let observed = result.unwrap(store.look(reader, snap, None, ((clone(h.jobs) : store.Table[u64,
+        Job]), cmd.terms.job), fn(tx: store.Tx, env: (store.Table[u64, Job], u64)) -> Result[bool,
+        store.Error] {
+        let Some(job) = store.fetch(tx, env.0, env.1)? else {
+            return Error(NotFound)
+        }
+        Ok(job.recovery)
+    }))
+    let Seen(store.Seen(value: Ok(authorized), ..)) = observed else {
+        fail("recovery read")
+    }
+    let mut grants: Map[u64, PspGrant] = map.new()
+    let (take pool, take transport) = resolver(input, address("psp", "charge"), address("psp",
+        "status"))
+    let attempt_id = runner.trigger_attempt(ctx)
+    let nonce = workflow_engine_core.fulfillment.encode((runner.triggers.run_id(attempt_id),
+        runner.triggers.number(attempt_id)))
+    map.insert(mut grants, 0u64, PspGrant(transport: take transport, attempt_key: clone(nonce)))
+    let attempt = runner.triggers.number(runner.trigger_attempt(ctx))
+    if input.fixture == VerifyResend {
+        if attempt == 1 {
+            // Empty grants ensure that the refused calls cannot invoke the provider.
+            let empty: Map[u64, PspGrant] = map.new()
+            let _ = result.unwrap(runner.steps.run(ctx, take empty, (clone(cmd.terms) : Terms),
+                check_unstarted))
+        } else if authorized {
+            let id = runner.steps.StepId(run: runner.triggers.run_id(attempt_id), index: 0)
+            let key = result.unwrap(runner.steps.outside_key(id))
+            let (take readers, take lookup) = resolver(input, address("psp", "status"), address(
+                "psp", "status"))
+            let status = psp(PspGrant(transport: take lookup, attempt_key: clone(nonce)), key,
+                cmd.terms, "status")
+            let _ = take readers
+            if let Receipt(_) = status {
+                let _ = runner.steps.run(ctx, take grants, take cmd, verified_resend)
+                let _ = take pool
+                return Ok(())
+            }
+        }
+    }
+    if input.fixture == StopAfterJournal && attempt == 1 {
+        let proof = result.unwrap(runner.steps.run(ctx, take grants, (clone(cmd.terms) : Terms), fn(
+            mut steps: runner.steps.Ctx[PspGrant], take terms: Terms) -> Result[Observation,
+            runner.steps.StepError[()]] waits {
+            runner.steps.keyed(mut steps, take terms, code.describe(send_charge))
+        }))
+        let route = address("fixture", "finished")
+        let (take barrier_pool, take barrier) = resolver(input, route, route)
+        let command = result.unwrap(effect.place.command(clone(route), (result.unwrap(
+            std.json.typed()) : std.json.Format[Observation]), proof))
+        let _ = effect.place.send(barrier, workflow_engine_core.fulfillment.encode(cmd.terms.job),
+            take command)
+        let _ = take barrier_pool
+        // Resume through index zero under the same run if the controller releases the barrier.
+        let (take resumed_pool, take resumed) = resolver(input, address("psp", "charge"), address(
+            "psp", "status"))
+        let mut resumed_grants: Map[u64, PspGrant] = map.new()
+        map.insert(mut resumed_grants, 0u64, PspGrant(transport: take resumed, attempt_key: clone(
+            nonce)))
+        let _ = runner.steps.run(ctx, take resumed_grants, (take cmd, authorized), body)
+        let _ = take resumed_pool
+        return Ok(())
+    }
+    let mut proposed = take cmd
+    if input.fixture == ChangeOnReentry && attempt > 1 {
+        proposed.terms.amount = option.unwrap(int.checked_add(proposed.terms.amount, 1u64))
+    }
+    match runner.steps.run(ctx, take grants, (take proposed, authorized), body) {
+        Ok(()) => (),
+        Error(InDoubt(_)) => (),
+        Error(StaleAttempt) => (),
+        Error(_) => fail("charge step refused before settlement")
+    }
+    let _ = take pool
+    Ok(())
+}
+
+fn fold(mut tx: store.Tx, h: Tables, item: Fold) -> Result[(), ()] {
+    let cmd = view item.call
+    let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, cmd.terms.job)))
+    if j.run != Some(item.run) || j.generation != cmd.generation || j.charge != None {
+        return Error(())
+    }
+    if let Receipt(r) = item.proof {
+        if !workflow_engine_core.fulfillment.matches(cmd.terms, j.original, r) {
+            return Error(())
+        }
+        let mut q = get_queue(tx, h)
+        change(mut tx, mut q, mut j, Completed)?
+        store.put(mut tx, h.queue, 0u64, q) ?=> |_| ()
+        j.charge = Some(clone(r))
+        if r.approved {
+            j.phase = Approved
+            let mut targets: List[coordination.fanout.Target] = list.new()
+            for name in["warehouse", "receipt_email", "analytics"] {
+                list.push(mut targets, coordination.fanout.Target(id: clone(string.as_bytes(name)),
+                    send_to: address(name, "receive"), lookup: address(name, "lookup")))
+            }
+            coordination.fanout.stage(mut tx, h.fanout, h.workers, routes(),
+                coordination.fanout.Message(producer: clone(cmd.terms.namespace),
+                id: workflow_engine_core.fulfillment.encode(cmd.terms.job), targets: take targets,
+                payload: workflow_engine_core.fulfillment.encode(r),
+                budget: coordination.fanout.Budget(attempts: 3, elapsed_ms: 60000,
+                backoff_ms: 1000)), 3) ?=> |_| ()
+            let _ = stage(mut tx, h, cmd.terms, b"Charged")?
+        } else {
+            j.phase = Declined
+            let _ = stage(mut tx, h, cmd.terms, b"Declined")?
+        }
+        arm(mut tx, h)
+    } else {
+        j.phase = Reconcile
+        if j.probes < 3 {
+            j.generation = option.unwrap(int.checked_add(j.generation, 1u64))
+            let due = store.info(mut tx).at + 1000 * (1 + j.probes)
+            let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(),
+                result.unwrap(runner.triggers.transact(code.describe(probe))), (cmd.terms.job,
+                j.generation), At(due)))
+        }
+    }
+    store.put(mut tx, h.jobs, cmd.terms.job, j) ?=> |_| ()
+    Ok(())
+}
+
+fn deliver(g: Grant, c: runner.Caller, take job: coordination.delivery.Job) -> Result[(),
+    Capacity] waits {
+    let Worker(ctx, _, i) = view g else {
+        fail("missing target grant")
+    }
+    if !internal(c) {
+        fail("delivery issuer")
+    }
+    let (take pool, take transport) = resolver(i, job.target, job.lookup)
+    let _ = coordination.delivery.run_worker(ctx, take transport, 16384, take job, deliver_body)
+    let _ = take pool
+    Ok(())
+}
+
+fn deliver_body(mut ctx: runner.steps.Ctx[coordination.delivery.Grant],
+    take job: coordination.delivery.Job) -> Result[(), runner.steps.StepError[()]] waits {
+    coordination.delivery.drive(mut ctx, take job, code.describe(delivered))
+}
+
+fn delivered(mut tx: store.Tx, h: Tables, ack: coordination.delivery.Ack) -> Result[(), ()] {
+    let Some(row) = coordination.delivery.current(mut tx, h.workers, ack) ?=> |_| () else {
+        return Ok(())
+    }
+    match ack.job.op {
+        Notify(_) => {
+            coordination.fanout.acknowledge(mut tx, h.fanout, h.workers, ack) ?=> |_| ()
+            if ack.proof == NoProof && row.attempts < 3 {
+                let due = option.unwrap(int.checked_add(store.info(mut tx).at, 1000u64 *
+                    row.attempts))
+                store.put(mut tx, h.retry_due, ack.run, due) ?=> |_| ()
+                let wake = coordination.delivery.Wake(slot: clone(row.job.slot),
+                    generation: row.job.generation, run: row.run, due_ms: row.due_ms)
+                let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(),
+                    result.unwrap(runner.triggers.transact(code.describe(supervise))), take wake,
+                    At(due)))
+            }
+            if let Delivered(n) = ack.proof {
+                if n.target == b"warehouse" {
+                    let id = result.unwrap(std.codec.decode(std.codec.of_u64(), n.message))
+                    let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, id)))
+                    if j.tracking == None {
+                        j.tracking = Some(workflow_engine_core.fulfillment.encode(n))
+                        let _ = stage(mut tx, h, j.receipt.terms, b"Shipped")?
+                        store.put(mut tx, h.jobs, id, j) ?=> |_| ()
+                    }
+                }
+            }
+        },
+        Publish(_) => coordination.outbox.acknowledge(mut tx, h.outbox, h.workers, routes(),
+            ack) ?=> |_| (),
+        _ => return Error(())
+    }
+    Ok(())
+}
+
+fn supervise(mut tx: store.Tx, h: Tables, c: runner.Caller,
+    take wake: coordination.delivery.Wake) -> Result[(), ()] {
+    if !internal(c) {
+        return Error(())
+    }
+    if let Some(due) = store.fetch(tx, h.retry_due, wake.run) ?=> |_| () {
+        if store.info(mut tx).at < due {
+            return Ok(())
+        }
+        let _ = store.delete(mut tx, h.retry_due, wake.run) ?=> |_| ()
+    }
+    coordination.delivery.supervise(mut tx, h.workers, routes(), wake, scoped fn(t: store.Tx,
+        row: coordination.delivery.Row, now: u64) -> Result[bool, store.Error] {
+        coordination.fanout.exhausted(t, h.fanout, row, now)
+    }) ?=> |_| ()
+    Ok(())
+}
+
+fn redrive(mut tx: store.Tx, h: Tables, c: runner.Caller, take args: (u64, u64)) -> Result[(), ()] {
+    if !operator(c) {
+        return Error(())
+    }
+    let id = workflow_engine_core.fulfillment.encode(args.0)
+    let Some(previous) = coordination.fanout.target_status(tx, h.workers, c.subject, id,
+        b"analytics") ?=> |_| () else {
+        return Error(())
+    }
+    let next = coordination.fanout.redrive(mut tx, h.workers, routes(), b"fulfillment",
+        workflow_engine_core.fulfillment.encode(args.0), b"analytics", args.1, c, fn(
+        who: runner.Caller, producer: Bytes) -> bool {
+        operator(who) && who.subject == producer
+    }) ?=> |_| ()
+    if next.job.generation != previous.job.generation {
+        let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, args.0)))
+        list.push(mut j.redriven, clone(previous))
+        store.put(mut tx, h.jobs, args.0, j) ?=> |_| ()
+    }
+    Ok(())
+}

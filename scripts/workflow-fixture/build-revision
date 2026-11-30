@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Build the second image used by verify.py --revision-binary.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cp -R packages hirsel.hcfg hirsel.lock "$scratch/"
+cd "$scratch"
+sed -i 's/fail("charge issuer")/fail("revised charge issuer check")/' packages/workflow-engine-place/worker.hirsel
+mkdir -p "$root/build/revision"
+"${HIRSEL:-hirsel}" build packages/workflow-engine-place --frozen -o "$root/build/revision/workflow-place"
