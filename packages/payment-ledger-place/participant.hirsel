@@ -8,15 +8,13 @@ type Participant: shareable + send {
 
 fn evidence_table(mut d: store.Declare) -> Result[store.Table[Bytes, reservation.Row],
     store.Error] {
-    let rows = store.declare_table(mut d, "leg_statements", std.codec.key_bytes(),
-        (std.codec.of() : std.codec.Codec[reservation.Row]))?
+    let rows: store.TableDecl[Bytes, reservation.Row] = store.declare_table(mut d, "leg_statements")?
     store.finish(mut d, take rows)
 }
 
 fn participant_schema(mut d: store.Declare, shard: u32) -> Result[Tables, store.Error] {
     let mut tables = schema(mut d)?
-    let holds = store.declare_table(mut d, "account_holds", std.codec.key_bytes(),
-        (std.codec.of() : std.codec.Codec[reservation.Account]))?
+    let holds: store.TableDecl[Bytes, reservation.Account] = store.declare_table(mut d, "account_holds")?
     let journal = store.declare_seq_table(mut d, "leg_postings", (std.codec.of() : std.codec.Codec[
         reservation.Receipt]))?
     tables.market = Some(Participant(identity: coreledger.split.participant(shard),

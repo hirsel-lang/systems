@@ -13,8 +13,7 @@ type Tables: shareable + send {
 
 fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let book = store.declare_cell(mut d, "book", (std.codec.of() : std.codec.Codec[Book]))?
-    let receipts = store.declare_table(mut d, "receipts", std.codec.key_u64(),
-        (std.codec.of() : std.codec.Codec[Receipt]))?
+    let receipts: store.TableDecl[u64, Receipt] = store.declare_table(mut d, "receipts")?
     let journal = store.declare_seq_table(mut d, "journal", (std.codec.of() : std.codec.Codec[
         Receipt]))?
     Ok(Tables(book: take book, receipts: store.finish(mut d, take receipts)?,

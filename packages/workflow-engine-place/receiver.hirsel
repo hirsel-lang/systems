@@ -7,10 +7,8 @@ type Tables: shareable + send {
 }
 
 fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
-    let charges = store.declare_table(mut d, "psp_receipts", (std.codec.key_of() : std.codec.Key[(
-        Bytes, u64)]), (std.codec.of() : std.codec.Codec[workflow_engine_core.fulfillment.Charge]))?
-    let effects = store.declare_table(mut d, "applied_effects", std.codec.key_bytes(),
-        std.codec.of_u64())?
+    let charges: store.TableDecl[(Bytes, u64), workflow_engine_core.fulfillment.Charge] = store.declare_table(mut d, "psp_receipts")?
+    let effects: store.TableDecl[Bytes, u64] = store.declare_table(mut d, "applied_effects")?
     Ok(Tables(targets: coordination.fanout.declare_tables(mut d)?,
         partner: coordination.outbox.declare_tables(mut d)?, charges: store.finish(mut d,
         take charges)?, effects: store.finish(mut d, take effects)?))

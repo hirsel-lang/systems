@@ -41,13 +41,10 @@ type Tables: shareable + send {
 }
 
 fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
-    let jobs = store.declare_table(mut d, "jobs", std.codec.key_u64(),
-        (std.codec.of() : std.codec.Codec[Job]))?
-    let queue = store.declare_table(mut d, "queue", std.codec.key_u64(),
-        (std.codec.of() : std.codec.Codec[Queue]))?
-    let ids = store.declare_table(mut d, "fifo", std.codec.key_u64(), std.codec.of_u64())?
-    let due = store.declare_table(mut d, "target_retry_due", (std.codec.key_of() : std.codec.Key[
-        runner.triggers.Id]), std.codec.of_u64())?
+    let jobs: store.TableDecl[u64, Job] = store.declare_table(mut d, "jobs")?
+    let queue: store.TableDecl[u64, Queue] = store.declare_table(mut d, "queue")?
+    let ids: store.TableDecl[u64, u64] = store.declare_table(mut d, "fifo")?
+    let due: store.TableDecl[runner.triggers.Id, u64] = store.declare_table(mut d, "target_retry_due")?
     let tr = runner.triggers.declare_tables(mut d)?
     let st = runner.steps.declare_tables(mut d, clone(tr))?
     let workers = coordination.delivery.declare_tables(mut d, tr, st)?
