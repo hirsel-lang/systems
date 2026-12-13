@@ -76,7 +76,7 @@ fn authorized(
 }
 
 type MerchantGrant: send {
-    jwt: jwtbind.Grant,
+    jwt: jwtbind.PublicGrant,
     identity: Bytes
 }
 
@@ -235,7 +235,7 @@ fn merchant_register(
             op: "postings",
             method: Get,
             path: "/postings",
-            entry: runner.client.entry_key(listing),
+            entry: runner.client.view_entry_key(listing),
             fields: list.new(),
             mode: Read,
             ok_status: 200,
@@ -329,7 +329,7 @@ fn buyer_claim(g: MerchantGrant, req: runner.ClaimRequest) -> Result[runner.Clai
     if list.len(id) == 0 || list.len(id) > 128 {
         return Error(())
     }
-    let checked = jwtbind.bind(g.jwt, token) ?=> |_| ()
+    let checked = jwtbind.verify_public(g.jwt, token) ?=> |_| ()
     if checked.caller.issuer != 9 || checked.caller.subject != b"buyer" {
         return Error(())
     }

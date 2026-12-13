@@ -29,14 +29,17 @@ fn mint(seed: Auth, _h: Tables, _a: ()) -> Result[Auth, Capacity] {
     Ok(Auth(bearer: clone(seed.bearer), local: clone(seed.local)))
 }
 
-fn bind_user(a: Auth, key: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+fn bind_user(
+    a: Auth,
+    key: Bytes,
+) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
     if key != a.bearer {
         return Error(Rejected)
     }
-    Ok(runner.BoundCaller(
+    Ok(Named(runner.BoundCaller(
         caller: store.Caller(issuer: 3, subject: b"fulfillment"),
         expires_at_ms: None,
-    ))
+    )))
 }
 
 fn principal(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
@@ -55,7 +58,11 @@ fn principal(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
             if key != None || n < 4 || header.1[0] != 34u8 || header.1[n - 1] != 34u8 {
                 return Error(())
             }
-            key = std.hex.decode(list.slice(header.1, 1, n - 1))
+            let mut decoded: Bytes = list.new()
+            if !std.hex.decode(mut decoded, list.slice(header.1, 1, n - 1)) {
+                return Error(())
+            }
+            key = Some(take decoded)
         }
     }
     if !verified {
@@ -66,7 +73,7 @@ fn principal(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
     }
     Ok(runner.Claimed(
         caller: store.Caller(issuer: 3, subject: b"fulfillment"),
-        key: string.into_bytes(std.hex.encode(original)),
+        key: string.into_bytes("\(original:x)"),
     ))
 }
 
@@ -170,7 +177,8 @@ fn charge_claim(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()]
     let identity = psp_claim(a, req)?
     let q: Query = std.json.decode_typed(result.unwrap(std.json.typed()), clone(req.body), 32768)
         ?=> |_| ()
-    if string.as_bytes(std.hex.encode(q.original)) != identity.key {
+    let expected = "\(q.original:x)"
+    if string.as_bytes(expected) != identity.key {
         return Error(())
     }
     Ok(take identity)
@@ -322,9 +330,7 @@ fn register(mut r: runner.Registry[Auth, Tables]) -> Result[(), runner.RegisterE
 }
 
 fn http_config() -> std.http.Config {
-    let (budget_log, _) = provide.stderr(bytes 0, None)
     std.http.Config(
-        ingress: list.new(),
         sockets_max: 2u64,
         http_max: 2u64,
         upgrades_max: 0u64,
@@ -340,7 +346,6 @@ fn http_config() -> std.http.Config {
         body_max: 16384,
         out_cap: 1024u64,
         handler_bytes: 1048576u64,
-        budget_log,
         first_head_ms: 1000u64,
         idle_ms: 2000u64,
         head_ms: 1000u64,
@@ -364,44 +369,27 @@ pub fn launch(
     c: Clock,
     r: Random,
     tasks: Tasks,
+    trace_sink: Telemetry,
     take stop: Receiver[()],
     bearer: Bytes,
     local: Bytes,
     port: u16,
 ) -> Result[runner.Ended, runner.MainError] waits {
-    let (
-        take listener,
-        _,
-    ) = host.listen(net, Addr(ip: V4(0x7f000001u32), port), 16) ?=> |_| Usage(Exit(status: 2))
-    let http = http_config()
-    let (
-        take front,
-        take owner,
-    ) = result
-        .unwrap(runner.local_http_front(
-        take listener,
-        tasks,
-        c,
-        http,
-        runner.FrontFunding(
-            frame_limit: 32768,
-            group_bytes: 4194304,
-            reader_bytes: 262144,
-            writer_bytes: 131072,
-            service_bytes: 262144,
-        ),
-    ))
-    let g = Auth(bearer: clone(bearer), local: clone(local))
-    let grants = runner.HttpGrants(
-        check: runner.wire(code.describe(bind_user), 8192, runner.DEFAULT_STEPS),
-        bind: runner.Mint(
+    let grants: runner.Grants[
+        Auth,
+        Tables,
+        Auth,
+    ] = runner.Grants(
+        attempt: None,
+        call: None,
+        claim: Some(runner.Mint(
             seed: Auth(bearer: clone(bearer), local: clone(local)),
             mint: mint,
             mint_bytes: 8192,
             mint_steps: runner.DEFAULT_STEPS,
-        ),
-        claim: Some(runner.Mint(
-            seed: take g,
+        )),
+        bind: Some(runner.Mint(
+            seed: Auth(bearer: clone(bearer), local: clone(local)),
             mint: mint,
             mint_bytes: 8192,
             mint_steps: runner.DEFAULT_STEPS,
@@ -409,38 +397,57 @@ pub fn launch(
     )
     let mut settings = store.default_settings()
     settings.resident_limit = Some(16777216)
-    let conf = runner.HttpPlaceConfig(
+    let (err, _) = provide.stderr(bytes 0, None)
+    let app: runner.PlaceHttp[
+        Auth,
+        Tables,
+        (),
+    ] = runner.PlaceHttp(
+        raw: std.router.builder(),
+        app: runner.no_http_app(),
+        managed: list.new(),
+        fallback: None,
+        http: http_config(),
+        err,
+        relay: runner.RelayConfig(http_max: 2, sends_max: 2, positions_max: 2, arg_max: 262144),
+        server_bytes: Some(50331648),
+        state_bytes: Some(4194304),
+        request_bytes: Some(1048576),
+        subscription_read_bytes: None,
+        frame_bytes: Some(65536),
+        stream_queue: Some(4),
+        services: runner.no_services(),
+    )
+    let conf: runner.PlaceConfig[
+        Auth,
+        Tables,
+        Auth,
+        (),
+    ] = runner.PlaceConfig(
+        startup: None,
         backing: runner.disk_backing(d),
-        options: store.writer_opening(Directory, 67108864, settings),
+        sizes: take settings,
         selection: Reopen,
         place: code.describe(register),
+        n_place: 4194304,
         schema: code.describe(schema),
-        on_migrate: None,
-        front: take front,
-        raw: std.router.builder(),
-        managed: list.new(),
-        http: take http,
-        relay: runner.RelayConfig(http_max: 2, sends_max: 2, positions_max: 2, arg_max: 262144),
+        session: runner.wire_defaults(262144u64, std.http_origin.native_origin()),
+        max_sessions: 2u64,
+        proxies: list.new(),
+        publisher_bytes: Some(8388608),
+        listen: Network(std.net.localhost(port)),
+        net,
+        tasks,
+        clock: c,
+        random: r,
+        telemetry: trace_sink,
+        stop: runner.Stop(lag_ms: 0, grace_ms: 1000),
+        wire: Some(runner.wire(code.describe(bind_user), 8192, runner.DEFAULT_STEPS)),
         grants: Some(take grants),
         triggers: None,
-        clock: c,
-        tasks,
-        random: r,
-        n_place: 4194304,
-        allowances: runner.HttpAllowances(
-            publisher_bytes: Some(8388608),
-            server_bytes: Some(50331648),
-            state_bytes: Some(4194304),
-            request_bytes: Some(1048576),
-            frame_bytes: Some(65536),
-            stream_queue: Some(4),
-        ),
+        idle: None,
+        http: Some(take app),
+        members: None,
     )
-    let ended = runner.operate_http(take conf, take stop)
-    let _ = take owner
-    match take ended {
-        Ok(()) => Ok(Stopped(None)),
-        Error(PlaceStart(take reason)) => Error(Start(take reason)),
-        Error(_) => Error(Usage(Exit(status: 3)))
-    }
+    Ok(runner.operate(take conf, take stop, result.unwrap(runner.status_root()), None) ?=> Start)
 }

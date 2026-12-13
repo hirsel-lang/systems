@@ -455,7 +455,7 @@ fn delivery(mut w: World, mut j: Job, first: u64) -> Option[String] {
 }
 
 pub fn identity() -> Bytes {
-    b"\x02hirsel%2Eai%2Fworkflow_engine_place@1/main/send_charge(hirsel%2Eai%2Fworkflow_engine_place@1/main/PspGrant,core@1/core/List[u8],take hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Terms)waits->core@1/core/Result[hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Observation,()]"
+    b"\x03hirsel%2Eai%2Fworkflow_engine_place@1/main/send_charge(hirsel%2Eai%2Fworkflow_engine_place@1/main/PspGrant,core@1/core/List[u8],take hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Terms)waits->core@1/core/Result[hirsel%2Eai%2Fworkflow_engine_core@1/fulfillment/Observation,()]"
 }
 
 fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option[String] {

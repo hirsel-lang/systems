@@ -1,4 +1,4 @@
-type TestPlace = runner.PlaceConfig[(), Tables, ()]
+type TestPlace = runner.PlaceConfig[(), Tables, (), ()]
 
 type ServerJob: send {
     config: TestPlace,
@@ -23,8 +23,15 @@ type Serving {
     address: Addr
 }
 
-fn start_place(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Serving waits {
-    let mut cfg = config(dir, net, clock, random, tasks, Reopen, 0)
+fn start_place(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    trace_sink: Telemetry,
+) -> Serving waits {
+    let mut cfg = config(dir, net, clock, random, tasks, trace_sink, Reopen, 0)
     cfg.session.n_pool = 4194304
     cfg.sizes.resident_limit = Some(1048576)
     cfg.sizes.checkpoint_bytes = Some(4194304)
@@ -77,14 +84,11 @@ fn connect(
     let keys = result.unwrap(runner.client.entry_keys(code.describe(register)))
     let mut token: Bytes = list.with_capacity(16u64)
     host.random(random, mut token)
-    let source: runner.credential.Credential = Provider(
-        fn() -> Option[Bytes] {
-            Some(clone(token))
-        },
-    )
+    let source = runner.credential.fixed(credential_token(token))
     result
         .unwrap(runner.client.client_at(
         tasks,
+        runner.client.client_cost(source),
         net,
         clock,
         random,
@@ -125,13 +129,27 @@ fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscr
     ))
 }
 
+fn seen_at(
+    mut client: runner.client.Client,
+    sub: runner.client.Subscription[Book],
+    version: u64,
+) -> runner.client.Seen[Book] waits {
+    let mut after = 0u64
+    loop {
+        if let Some(seen) = result.unwrap(runner.client.current(client, sub, version)) {
+            return seen
+        }
+        after = result.unwrap(runner.client.changed(mut client, sub, after, 5000)).version
+    }
+}
+
 fn expect_statement(
     mut client: runner.client.Client,
     sub: runner.client.Subscription[Book],
     version: u64,
     receipt: Receipt,
 ) waits {
-    let seen = result.unwrap(runner.client.seen_at(mut client, sub, version, 5000))
+    let seen = seen_at(mut client, sub, version)
     if list.len(seen.rows) != 1 {
         fail("subscription did not deliver exactly one journal posting")
     }
@@ -153,13 +171,14 @@ fn live_statement_and_reopened_retry(
     random: Random,
     tasks: Tasks,
     net: Net,
+    trace_sink: Telemetry,
 ) -> Result[(), ()] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
-    let first = start_place(dir, clock, random, tasks, net)
+    let first = start_place(dir, clock, random, tasks, net, trace_sink)
     let mut client = connect(first.address, clock, random, tasks, net)
     let sub = subscribe_statement(mut client)
-    let initial = result.unwrap(runner.client.seen_at(mut client, sub, 0, 5000))
+    let initial = seen_at(mut client, sub, 0)
     if list.len(initial.rows) != 0
         || initial.value.posted != 0
         || list.len(initial.value.balances) != 3
@@ -182,7 +201,7 @@ fn live_statement_and_reopened_retry(
     let Serving(running: take running, stop: take held, ..) = take first
     let _ = task.cancel_join(take running)
     drop(take held)
-    let second = start_place(dir, clock, random, tasks, net)
+    let second = start_place(dir, clock, random, tasks, net, trace_sink)
     let mut again = connect(second.address, clock, random, tasks, net)
     let (replayed, after) = call_transfer(mut again, 41, 250)
     if replayed != receipt {
@@ -198,7 +217,7 @@ fn live_statement_and_reopened_retry(
         }
         last = at
     }
-    let recent = result.unwrap(runner.client.seen_at(mut again, new_sub, last, 5000))
+    let recent = seen_at(mut again, new_sub, last)
     if recent.value.posted != 9
         || list.len(recent.rows) != 8
         || recent.value.balances[0] != 9742

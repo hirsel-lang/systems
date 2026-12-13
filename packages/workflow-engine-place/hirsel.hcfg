@@ -22,6 +22,51 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("reservation", Toolchain(package: "reservation", major: 1, authority: [])),
+        (
+            "coordination",
+            Published(
+                package: "hirsel.ai/coordination",
+                major: 1,
+                root: "sha256:71f5d443af215d30749ab8fe778f3621b6af2f384512e2d356b0751d123a3b2e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/durable",
+                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    reference: None,
+                    dir: Some("coordination"),
+                ),
+                authority: [Dir, Net, Clock, Tasks, Secret, Telemetry],
+            ),
+        ),
+        (
+            "effect",
+            Published(
+                package: "hirsel.ai/effect",
+                major: 1,
+                root: "sha256:1d00f629bcbf3ac857fd15fb4c4e1ddb56fc710ad689197a86174e712b98e908",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/durable",
+                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    reference: None,
+                    dir: Some("effect"),
+                ),
+                authority: [Dir, Net, Clock, Secret],
+            ),
+        ),
+        (
+            "inbox",
+            Published(
+                package: "hirsel.ai/inbox",
+                major: 1,
+                root: "sha256:8e8ca70905244b3983a9e50b4f581e1ad1c552183cc7cdb723432599e71b3f52",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/durable",
+                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    reference: None,
+                    dir: Some("inbox"),
+                ),
+                authority: [],
+            ),
+        ),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
     build: Some(Build(root_limit: Some(1610612736))),
@@ -33,6 +78,7 @@ pkg_v1.Package(
             Tasks,
             Process,
             Stderr,
+            Telemetry,
             Net(Tls(
                 "127.0.0.1 17742-17742 Roots=sha256:ced03e1f59389ddf29e2955cf21ee1e893908086bf2662197a625184b2737fda",
             )),

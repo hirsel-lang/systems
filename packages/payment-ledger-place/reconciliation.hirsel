@@ -4,13 +4,17 @@ type MerchantSource {
     id: store.StoreId
 }
 
-fn market_opening() -> store.Opening {
+fn market_sizes() -> store.Settings {
     let mut sizes = store.default_settings()
     sizes.limits = Some(store.small_place_limits())
     sizes.resident_limit = Some(16777216)
     sizes.checkpoint_bytes = Some(4194304)
     sizes.group_bytes = Some(65536)
-    store.writer_opening(Directory, 67108864, sizes)
+    sizes
+}
+
+fn market_opening() -> store.Opening {
+    store.writer_opening(Directory, 67108864, market_sizes())
 }
 
 fn reconciliation(
@@ -71,7 +75,7 @@ type MerchantCut {
 
 fn merchant_cut(db: store.Db, h: Tables) -> Result[MerchantCut, store.Error] waits {
     let cut = store.snapshot(db)
-    let reader = store.reader(db, 0)?
+    let reader = store.reader(db)?
     let book = option.unwrap(store.cell_get(reader, cut, h.book)?)
     let mut cash = 0u64
     for amount in book.balances {
@@ -150,14 +154,10 @@ fn audit_merchants(
             if host.mono_ns(clock) >= until {
                 fail("follower did not reach merchant cut")
             }
-            let _ = store.project_step(
-                mut db,
-                sources[i].name,
-                store.Limits(rows: 16, byte_limit: 65536),
-            )
+            let _ = store.tend(mut db, store.Limits(rows: 16, byte_limit: 65536, postings: 65536))
                 ?=> |_| Foreign
             let seen = store.look(
-                store.reader(db, 0)?,
+                store.reader(db)?,
                 store.snapshot(db),
                 None,
                 readers[i],
@@ -174,7 +174,7 @@ fn audit_merchants(
         }
     }
     let seen = store.look(
-        store.reader(db, 0)?,
+        store.reader(db)?,
         store.snapshot(db),
         None,
         store.copy_env(readers),

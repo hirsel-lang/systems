@@ -14,7 +14,7 @@ hirsel build packages/payment-ledger-place -o build/payment-ledger
 (cd ledger-data && exec ../build/payment-ledger)
 ```
 
-The server listens on `127.0.0.1:17700`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses an application binding that accepts a 16-byte credential. It accepts payment instructions from local clients that can reach it.
+The server listens on `127.0.0.1:17700`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses an application binding that accepts a 16-byte credential presented as a Bearer token of 32 hex digits. It accepts payment instructions from local clients that can reach it.
 
 The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Accounts are numbered 0 (cash), 1 (clearing), and 2 (reserve). The first posting has journal ordinal zero. The `main.statement` subscription returns the book balances and posting count as its query value. Its `journal` slot publishes up to eight recent receipts from the journal SeqTable in ascending posting order. The SeqTable retains the complete journal. Generate a client for the built executable with `hirsel sdk ts build/payment-ledger --output build/place-client --set place.n_place=16777216`.
 
@@ -48,7 +48,7 @@ whose reply was lost can be recovered from the participant's authenticated
 `/lookup` endpoint. Merchant `/transfer` and `/balance` use a buyer credential
 scoped to the merchant. An authenticated `GET /postings` returns the merchant
 Store version and its cross-leg journal rows, including sequence keys and complete
-phase receipts. The checkout accepts the provisioned 16-byte buyer credential.
+phase receipts. The checkout accepts the provisioned 16-byte buyer credential, presented on the wire as a Bearer token of 32 hex digits.
 The original single-writer command and statement remain available on port 17700.
 
 After stopping the launcher, run `(cd build/market && ../payment-ledger audit)`

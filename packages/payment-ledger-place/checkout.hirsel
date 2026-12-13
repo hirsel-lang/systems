@@ -232,10 +232,9 @@ fn checkout_register(
 fn print_reply[A: codec](out: Stderr, value: A) -> Result[(), Exit] waits {
     let invalid = Exit(status: 1u8)
     let format: std.json.Format[A] = std.json.typed() ?=> |_| invalid
-    let mut data: Bytes = list.new()
+    let mut line = string.new()
     let mut scratch: Bytes = list.new()
-    let _ = std.json.push_typed(format, value, mut data, mut scratch) ?=> |_| invalid
-    let mut line = string.from_utf8(take data) ?=> |_| invalid
+    std.json.push_typed(mut line, format, value, mut scratch) ?=> |_| invalid
     string.push(mut line, "\n")
     let _ = stderr.write(out, line) ?=> |_| invalid
     Ok(())
@@ -258,22 +257,21 @@ fn buyer_command(
     let invalid = Exit(status: 2u8)
     let operation = option.unwrap(args.get(argv, 1))
     let order_id: u64 = int.parse(argument(argv, 2)) ?=> |_| invalid
-    let supplied = std.file.read_bounded(dir, "buyer.key", 16) ?=> |_| invalid
+    let mut supplied: Bytes = list.new()
+    std.file.read_bounded(dir, mut supplied, "buyer.key", 16) ?=> |_| invalid
+    let source = runner.credential.fixed(credential_token(supplied))
     let keys = runner.client.entry_keys(code.describe(checkout_register)) ?=> |_| invalid
     let mut c = runner.client.client_at(
         tasks,
+        runner.client.client_cost(source),
         net,
         clock,
         random,
         keys,
         std.wsock.defaults(std.http_origin.native_origin()),
-        Addr(ip: V4(0x7f000001u32), port: 17707),
+        std.net.localhost(17707),
         b"127.0.0.1",
-        Provider(
-            fn() -> Option[Bytes] {
-                Some(clone(supplied))
-            },
-        ),
+        take source,
         None,
         5000,
     )
