@@ -1,7 +1,7 @@
 @test
 fn operator_scope() -> Result[(), ()] {
-    if operator(store.Caller(issuer: 0, subject: b"fulfillment")) || operator(store.Caller(
-        issuer: 2, subject: b"other")) {
+    if operator(store.Caller(issuer: 0, subject: b"fulfillment"))
+        || operator(store.Caller(issuer: 2, subject: b"other")) {
         fail("wrong operator identity")
     }
     Ok(())

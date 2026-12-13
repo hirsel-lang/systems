@@ -6,45 +6,73 @@ type Participant: shareable + send {
     evidence: store.Table[Bytes, reservation.Row]
 }
 
-fn evidence_table(mut d: store.Declare) -> Result[store.Table[Bytes, reservation.Row],
-    store.Error] {
-    let rows: store.TableDecl[Bytes, reservation.Row] = store.declare_table(mut d, "leg_statements")?
+fn evidence_table(
+    mut d: store.Declare,
+) -> Result[store.Table[Bytes, reservation.Row], store.Error] {
+    let rows: store.TableDecl[
+        Bytes,
+        reservation.Row,
+    ] = store.declare_table(mut d, "leg_statements")?
     store.finish(mut d, take rows)
 }
 
 fn participant_schema(mut d: store.Declare, shard: u32) -> Result[Tables, store.Error] {
     let mut tables = schema(mut d)?
-    let holds: store.TableDecl[Bytes, reservation.Account] = store.declare_table(mut d, "account_holds")?
-    let journal = store.declare_seq_table(mut d, "leg_postings", (std.codec.of() : std.codec.Codec[
-        reservation.Receipt]))?
-    tables.market = Some(Participant(identity: coreledger.split.participant(shard),
+    let holds: store.TableDecl[
+        Bytes,
+        reservation.Account,
+    ] = store.declare_table(mut d, "account_holds")?
+    let journal = store.declare_seq_table(
+        mut d,
+        "leg_postings",
+        (std.codec.of() : std.codec.Codec[reservation.Receipt]),
+    )?
+    tables
+        .market = Some(Participant(
+        identity: coreledger.split.participant(shard),
         holds: store.finish(mut d, take holds)?,
-        reservations: coordination.reservation.declare_tables(mut d)?, journal: store.finish_seq(
-        mut d, take journal)?, evidence: evidence_table(mut d)?))
+        reservations: coordination.reservation.declare_tables(mut d)?,
+        journal: store.finish_seq(mut d, take journal)?,
+        evidence: evidence_table(mut d)?,
+    ))
     Ok(take tables)
 }
 
-fn read_account(tx: store.Tx, h: Tables, p: Participant, i: u32) -> Result[reservation.Account,
-    store.Error] {
+fn read_account(
+    tx: store.Tx,
+    h: Tables,
+    p: Participant,
+    i: u32,
+) -> Result[reservation.Account, store.Error] {
     let current = option.unwrap(store.cell_fetch(tx, h.book)?)
     let cash: u64 = int.narrow(current.balances[int.widen(i)])
     let mut a = match store.fetch(tx, p.holds, coreledger.split.resource_name(i))? {
         Some(take saved) => take saved,
-        None => reservation.Account(available: 0, pending_debits: 0, pending_credits: 0,
-            limit: coreledger.split.LIMIT)
+        None => reservation.Account(
+            available: 0,
+            pending_debits: 0,
+            pending_credits: 0,
+            limit: coreledger.split.LIMIT,
+        )
     }
     a.available = cash
     Ok(take a)
 }
 
-fn authorized(caller: runner.Caller, op: coordination.delivery.Operation, participant: Bytes) ->
-    bool {
+fn authorized(
+    caller: runner.Caller,
+    op: coordination.delivery.Operation,
+    participant: Bytes,
+) -> bool {
     let Participant(cmd) = view op else {
         return false
     }
-    caller.issuer == 9 && caller.subject == b"checkout" && cmd.terms.id.coordinator ==
-        caller.subject && cmd.terms.participant == participant && cmd.terms.unit == b"minor" &&
-        coreledger.split.account_index(cmd.terms.resource_key) != None
+    caller.issuer == 9
+        && caller.subject == b"checkout"
+        && cmd.terms.id.coordinator == caller.subject
+        && cmd.terms.participant == participant
+        && cmd.terms.unit == b"minor"
+        && coreledger.split.account_index(cmd.terms.resource_key) != None
 }
 
 type MerchantGrant: send {
@@ -53,14 +81,22 @@ type MerchantGrant: send {
 }
 
 fn claim(g: MerchantGrant, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
-    coordination.delivery.claim(g.jwt, req, 262144, scoped fn(c: runner.Caller,
-        op: coordination.delivery.Operation) -> bool {
-        authorized(c, op, g.identity)
-    })
+    coordination.delivery.claim(
+        g.jwt,
+        req,
+        262144,
+        scoped fn(c: runner.Caller, op: coordination.delivery.Operation) -> bool {
+            authorized(c, op, g.identity)
+        },
+    )
 }
 
-fn verify(_tx: store.Tx, h: Tables, caller: runner.Caller, request: coordination.delivery.Wire) ->
-    Result[(), ()] {
+fn verify(
+    _tx: store.Tx,
+    h: Tables,
+    caller: runner.Caller,
+    request: coordination.delivery.Wire,
+) -> Result[(), ()] {
     let Some(p) = view h.market else {
         return Error(())
     }
@@ -71,39 +107,65 @@ fn verify(_tx: store.Tx, h: Tables, caller: runner.Caller, request: coordination
     }
 }
 
-fn receive(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
-    take req: coordination.delivery.Wire) -> Result[coordination.delivery.Proof, ()] {
+fn receive(
+    mut tx: store.Tx,
+    h: Tables,
+    proof: inbox.Verified,
+    take req: coordination.delivery.Wire,
+) -> Result[coordination.delivery.Proof, ()] {
     let Participant(cmd) = view req.operation else {
         return Error(())
     }
     let Some(p) = view h.market else {
         return Error(())
     }
-    let receipt = coordination.reservation.accept(mut tx, p.reservations, proof, p.identity, cmd,
-        scoped fn(t: store.Tx, terms: reservation.Terms) -> Result[reservation.Account,
-        store.Error] {
-        read_account(t, h, p, option.unwrap(coreledger.split.account_index(terms.resource_key)))
-    }, scoped fn(mut t: store.Tx, a: reservation.Account, row: reservation.Row,
-        r: reservation.Receipt) -> Result[(), store.Error] {
-        let i = option.unwrap(coreledger.split.account_index(row.terms.resource_key))
-        let mut current = option.unwrap(store.cell_fetch(t, h.book)?)
-        current.balances[int.widen(i)] = int.narrow(a.available)
-        store.cell_set(mut t, h.book, current)?
-        store.put(mut t, p.holds, row.terms.resource_key, a)?
-        let mut key: Bytes = list.new()
-        std.codec.encode((std.codec.of() : std.codec.Codec[reservation.ReservationId]),
-            mut key, row.terms.id) ?=> |_| Limit(Key)
-        store.put(mut t, p.evidence, key, row)?
-        if r.outcome == Posted {
-            let _ = store.put_next(mut t, p.journal, r)?
-        }
-        Ok(())
-    }) ?=> |_| ()
+    let receipt = coordination.reservation.accept(
+        mut tx,
+        p.reservations,
+        proof,
+        p.identity,
+        cmd,
+        scoped fn(
+            t: store.Tx,
+            terms: reservation.Terms,
+        ) -> Result[reservation.Account, store.Error] {
+            read_account(t, h, p, option.unwrap(coreledger.split.account_index(terms.resource_key)))
+        },
+        scoped fn(
+            mut t: store.Tx,
+            a: reservation.Account,
+            row: reservation.Row,
+            r: reservation.Receipt,
+        ) -> Result[(), store.Error] {
+            let i = option.unwrap(coreledger.split.account_index(row.terms.resource_key))
+            let mut current = option.unwrap(store.cell_fetch(t, h.book)?)
+            current.balances[int.widen(i)] = int.narrow(a.available)
+            store.cell_set(mut t, h.book, current)?
+            store.put(mut t, p.holds, row.terms.resource_key, a)?
+            let mut key: Bytes = list.new()
+            std.codec.encode(
+                (std.codec.of() : std.codec.Codec[reservation.ReservationId]),
+                mut key,
+                row.terms.id,
+            )
+                ?=> |_| Limit(Key)
+            store.put(mut t, p.evidence, key, row)?
+            if r.outcome == Posted {
+                let _ = store.put_next(mut t, p.journal, r)?
+            }
+            Ok(())
+        },
+    )
+        ?=> |_| ()
     Ok(Phase(take receipt))
 }
 
-fn lookup(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
-    take req: coordination.delivery.Wire) -> Result[coordination.delivery.Proof, ()] {
+fn lookup(
+    mut tx: store.Tx,
+    h: Tables,
+    proof: inbox.Verified,
+    take req: coordination.delivery.Wire,
+) -> Result[coordination.delivery.Proof, ()] {
     let Participant(cmd) = view req.operation else {
         return Error(())
     }
@@ -114,10 +176,19 @@ fn lookup(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
 }
 
 fn endpoint(op: String, path: String) -> coordination.delivery.EndpointPolicy {
-    coordination.delivery.EndpointPolicy(op: string.from(op), path: string.from(path),
-        body_max: 16384, arg_max: 262144, deadline_ms: 1000, steps: runner.DEFAULT_STEPS,
-        retention_ms: 1500, keys_max: 256, principal_keys_max: 256, claim_bytes: 524288,
-        claim_steps: runner.DEFAULT_STEPS)
+    coordination.delivery.EndpointPolicy(
+        op: string.from(op),
+        path: string.from(path),
+        body_max: 16384,
+        arg_max: 262144,
+        deadline_ms: 1000,
+        steps: runner.DEFAULT_STEPS,
+        retention_ms: 1500,
+        keys_max: 256,
+        principal_keys_max: 256,
+        claim_bytes: 524288,
+        claim_steps: runner.DEFAULT_STEPS,
+    )
 }
 
 fn posting_table(h: Tables) -> store.SeqTable[reservation.Receipt] {
@@ -127,18 +198,29 @@ fn posting_table(h: Tables) -> store.SeqTable[reservation.Receipt] {
     clone(p.journal)
 }
 
-fn postings(_tx: store.Tx, h: Tables, caller: runner.Caller, take _unit: ()) -> Result[
-    runner.Answer[()], Capacity] {
+fn postings(
+    _tx: store.Tx,
+    h: Tables,
+    caller: runner.Caller,
+    take _unit: (),
+) -> Result[runner.Answer[()], Capacity] {
     let mut selection = runner.covers()
     if caller.issuer == 9 && caller.subject == b"buyer" {
-        result.unwrap(runner.cover_seq(mut selection, "leg_postings", posting_table(h), Unbounded,
-            Unbounded))
+        result
+            .unwrap(runner.cover_seq(
+            mut selection,
+            "leg_postings",
+            posting_table(h),
+            Unbounded,
+            Unbounded,
+        ))
     }
     Ok(runner.Answer(value: (), covers: take selection))
 }
 
-fn merchant_register(mut reg: runner.Registry[MerchantGrant, Tables]) -> Result[(),
-    runner.RegisterError] {
+fn merchant_register(
+    mut reg: runner.Registry[MerchantGrant, Tables],
+) -> Result[(), runner.RegisterError] {
     runner.takeover(mut reg, code.describe(open_book))?
     runner.transact_recovered(mut reg, code.describe(transfer), 1048576, runner.DEFAULT_STEPS)?
     let slots = statement_slots()?
@@ -147,37 +229,72 @@ fn merchant_register(mut reg: runner.Registry[MerchantGrant, Tables]) -> Result[
     runner.slot_seq(mut posted, "leg_postings", code.describe(posting_table))?
     let listing = runner.client.query_as_entry(code.describe(postings), posted)
     runner.query_as(mut reg, code.describe(postings), take posted, 1048576, runner.DEFAULT_STEPS)?
-    runner.bind(mut reg, runner.HttpBinding(op: "postings", method: Get, path: "/postings",
-        entry: runner.client.entry_key(listing), fields: list.new(), mode: Read, ok_status: 200,
-        error_status: 409, body_max: 16384, arg_max: 262144, deadline_ms: 1000,
-        steps: runner.DEFAULT_STEPS))?
+    runner.bind(
+        mut reg,
+        runner.HttpBinding(
+            op: "postings",
+            method: Get,
+            path: "/postings",
+            entry: runner.client.entry_key(listing),
+            fields: list.new(),
+            mode: Read,
+            ok_status: 200,
+            error_status: 409,
+            body_max: 16384,
+            arg_max: 262144,
+            deadline_ms: 1000,
+            steps: runner.DEFAULT_STEPS,
+        ),
+    )?
     runner.transact_recovered(mut reg, code.describe(balance), 262144, runner.DEFAULT_STEPS)?
-    let transfer_key = runner.transact_key(code.describe(transfer), Recovered,
-        (std.codec.of() : std.codec.Codec[Request]), (std.codec.of() : std.codec.Codec[Result[
-        Receipt, coreledger.ledger.Refusal]])) ?=> |_| Bounds
+    let transfer_key = runner.transact_key(
+        code.describe(transfer),
+        Recovered,
+        (std.codec.of() : std.codec.Codec[Request]),
+        (std.codec.of() : std.codec.Codec[Result[Receipt, coreledger.ledger.Refusal]]),
+    )
+        ?=> |_| Bounds
     let mut names: List[String] = list.new()
-    for name in["request_id", "debit", "credit", "amount"] {
+    for name in ["request_id", "debit", "credit", "amount"] {
         list.push(mut names, string.from(name))
     }
     buyer_route(mut reg, "transfer", "/transfer", take transfer_key, names)?
-    let read_key = runner.transact_key(code.describe(balance), Recovered,
-        (std.codec.of() : std.codec.Codec[AccountRead]), (std.codec.of() : std.codec.Codec[Result[
-        reservation.Account, ()]])) ?=> |_| Bounds
+    let read_key = runner.transact_key(
+        code.describe(balance),
+        Recovered,
+        (std.codec.of() : std.codec.Codec[AccountRead]),
+        (std.codec.of() : std.codec.Codec[Result[reservation.Account, ()]]),
+    )
+        ?=> |_| Bounds
     let mut read_fields: List[String] = list.new()
     list.push(mut read_fields, string.from("account"))
     buyer_route(mut reg, "balance", "/balance", take read_key, read_fields)?
-    coordination.delivery.bind(mut reg, endpoint("receive", "/receive"), code.describe(claim),
-        code.describe(verify), code.describe(receive))?
-    coordination.delivery.bind(mut reg, endpoint("lookup", "/lookup"), code.describe(claim),
-        code.describe(verify), code.describe(lookup))
+    coordination.delivery.bind(
+        mut reg,
+        endpoint("receive", "/receive"),
+        code.describe(claim),
+        code.describe(verify),
+        code.describe(receive),
+    )?
+    coordination.delivery.bind(
+        mut reg,
+        endpoint("lookup", "/lookup"),
+        code.describe(claim),
+        code.describe(verify),
+        code.describe(lookup),
+    )
 }
 
 type AccountRead: codec + send {
     account: u32
 }
 
-fn balance(mut tx: store.Tx, h: Tables, caller: runner.Caller, take input: AccountRead) -> Result[
-    reservation.Account, ()] {
+fn balance(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: runner.Caller,
+    take input: AccountRead,
+) -> Result[reservation.Account, ()] {
     if caller.issuer != 9 || caller.subject != b"buyer" || input.account >= 3 {
         return Error(())
     }
@@ -219,8 +336,13 @@ fn buyer_claim(g: MerchantGrant, req: runner.ClaimRequest) -> Result[runner.Clai
     Ok(runner.Claimed(caller: clone(checked.caller), key: take id))
 }
 
-fn buyer_route(mut reg: runner.Registry[MerchantGrant, Tables], op: String, path: String,
-    take entry: Bytes, names: List[String]) -> Result[(), runner.RegisterError] {
+fn buyer_route(
+    mut reg: runner.Registry[MerchantGrant, Tables],
+    op: String,
+    path: String,
+    take entry: Bytes,
+    names: List[String],
+) -> Result[(), runner.RegisterError] {
     let mut fields: List[runner.FieldSource] = list.new()
     for name in names {
         list.push(mut fields, runner.FieldSource(field: string.from(name), source: Body))
@@ -228,11 +350,32 @@ fn buyer_route(mut reg: runner.Registry[MerchantGrant, Tables], op: String, path
     let mut headers: List[String] = list.new()
     list.push(mut headers, string.from("authorization"))
     list.push(mut headers, string.from("idempotency-key"))
-    runner.bind_keyed(mut reg, runner.HttpBinding(op: string.from(op), method: Post,
-        path: string.from(path), entry: take entry, fields: take fields, mode: Keyed,
-        ok_status: 200, error_status: 409, body_max: 16384, arg_max: 262144, deadline_ms: 1000,
-        steps: runner.DEFAULT_STEPS), runner.KeyedRule(claim: runner.Claim(f: code.describe(
-        buyer_claim), headers: take headers, claim_bytes: 524288,
-        claim_steps: runner.DEFAULT_STEPS), retention_ms: 1500, keys_max: 256,
-        principal_keys_max: 256))
+    runner.bind_keyed(
+        mut reg,
+        runner.HttpBinding(
+            op: string.from(op),
+            method: Post,
+            path: string.from(path),
+            entry: take entry,
+            fields: take fields,
+            mode: Keyed,
+            ok_status: 200,
+            error_status: 409,
+            body_max: 16384,
+            arg_max: 262144,
+            deadline_ms: 1000,
+            steps: runner.DEFAULT_STEPS,
+        ),
+        runner.KeyedRule(
+            claim: runner.Claim(
+                f: code.describe(buyer_claim),
+                headers: take headers,
+                claim_bytes: 524288,
+                claim_steps: runner.DEFAULT_STEPS,
+            ),
+            retention_ms: 1500,
+            keys_max: 256,
+            principal_keys_max: 256,
+        ),
+    )
 }

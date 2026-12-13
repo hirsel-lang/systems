@@ -22,14 +22,27 @@ pub type Charge: codec + key + send {
 pub type Observation: codec + key + send = NoProof | Receipt(Charge)
 
 pub fn terms(id: u64) -> Terms {
-    Terms(namespace: b"fulfillment", job: id, product: b"field-guide", account: b"desk-eur",
-        token: b"fixture-token", currency: b"EUR", amount: 2400)
+    Terms(
+        namespace: b"fulfillment",
+        job: id,
+        product: b"field-guide",
+        account: b"desk-eur",
+        token: b"fixture-token",
+        currency: b"EUR",
+        amount: 2400,
+    )
 }
 
 pub fn slot(t: Terms, expires_at: u64) -> reservation.Terms {
-    reservation.Terms(id: reservation.ReservationId(coordinator: clone(t.namespace),
-        order_id: t.job, leg: 0), participant: b"fulfillment", resource_key: clone(t.account),
-        unit: b"PSP slot", side: Debit, amount: 1, expires_at)
+    reservation.Terms(
+        id: reservation.ReservationId(coordinator: clone(t.namespace), order_id: t.job, leg: 0),
+        participant: b"fulfillment",
+        resource_key: clone(t.account),
+        unit: b"PSP slot",
+        side: Debit,
+        amount: 1,
+        expires_at,
+    )
 }
 
 pub fn matches(t: Terms, key: Bytes, proof: Charge) -> bool {
@@ -46,12 +59,19 @@ pub fn fingerprint(t: Terms, identity: Bytes) -> Bytes {
     let mut body: Bytes = list.new()
     std.codec.put_u64(mut body, list.len(identity))
     list.append(mut body, identity)
-    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        Terms]))))
-    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        Observation]))))
-    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        ()]))))
+    std.codec.put_u64(
+        mut body,
+        result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[Terms]))),
+    )
+    std.codec.put_u64(
+        mut body,
+        result
+            .unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[Observation]))),
+    )
+    std.codec.put_u64(
+        mut body,
+        result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[()]))),
+    )
     list.append(mut body, encode(t))
     let mut h = std.sha256.start()
     std.sha256.add_byte(mut h, 0u8)

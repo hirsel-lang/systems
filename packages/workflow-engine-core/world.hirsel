@@ -17,8 +17,19 @@ pub type Journal: codec + key = Empty | Started(Bytes) | Finished(Bytes, fulfill
 
 pub type Hold: codec + key = InDoubt(StepId) | Request(u64, u64, Bytes, Bytes) | Deadline
 
-pub type Work: codec + key = Dispatch | Confirm | Start | Send | Reply | Reopen | ReleaseDoubt
-    | Lookup | Fold | Deliver | Parked | Done
+pub type Work: codec + key =
+    Dispatch
+    | Confirm
+    | Start
+    | Send
+    | Reply
+    | Reopen
+    | ReleaseDoubt
+    | Lookup
+    | Fold
+    | Deliver
+    | Parked
+    | Done
 
 pub type TargetState: codec + key = Due | Sent | Applied | Acked | DLQ
 
@@ -137,17 +148,40 @@ pub type World: codec {
 }
 
 pub fn fresh(s: Script) -> World {
-    World(tick: 0, now_ms: 0, script: clone(s), cursor: 0, submissions: 0,
+    World(
+        tick: 0,
+        now_ms: 0,
+        script: clone(s),
+        cursor: 0,
+        submissions: 0,
         pool: reservation.quota.Pool(free: 3, held: 0, active: 0, capacity: 3),
-        admissions: list.new(), queue: list.new(), runs: list.new(), attempts: list.new(),
-        jobs: list.new(), provider: list.new(), effects: list.new(), events: list.new(),
-        poison: s == Poison, stale_released: false, burst_peak: false, first_failure: None)
+        admissions: list.new(),
+        queue: list.new(),
+        runs: list.new(),
+        attempts: list.new(),
+        jobs: list.new(),
+        provider: list.new(),
+        effects: list.new(),
+        events: list.new(),
+        poison: s == Poison,
+        stale_released: false,
+        burst_peak: false,
+        first_failure: None,
+    )
 }
 
 pub fn event(mut w: World, id: u64, kind: String, before: Work, after: Work) {
     w.tick += 1
-    list.push(mut w.events, Event(tick: w.tick, job: id, kind: string.from(kind), before: clone(
-        before), after: clone(after)))
+    list.push(
+        mut w.events,
+        Event(
+            tick: w.tick,
+            job: id,
+            kind: string.from(kind),
+            before: clone(before),
+            after: clone(after),
+        ),
+    )
 }
 
 fn stage(mut p: Partner, value: String) {
@@ -174,14 +208,43 @@ pub fn admit(mut w: World, terms: fulfillment.Terms) -> Option[fulfillment.Admis
     let receipt = fulfillment.Admission(terms: clone(terms), ordinal)
     list.push(mut w.admissions, clone(receipt))
     list.push(mut w.queue, terms.job)
-    let mut p = Partner(high_water: 0, pending: None, flight: None, delayed: None,
-        last_attempt: None, sink: None, disposition: Waiting, ack: None, drain: false,
-        staged: list.new(), comparisons: list.new(), writes: list.new())
+    let mut p = Partner(
+        high_water: 0,
+        pending: None,
+        flight: None,
+        delayed: None,
+        last_attempt: None,
+        sink: None,
+        disposition: Waiting,
+        ack: None,
+        drain: false,
+        staged: list.new(),
+        comparisons: list.new(),
+        writes: list.new(),
+    )
     stage(mut p, "Accepted")
-    list.push(mut w.jobs, Job(id: terms.job, terms: clone(terms), ordinal, slot: None,
-        work: Dispatch, step_id: None, attempt: 0, journal: Empty, hold: None,
-        terminal_outcome: None, provider_key: list.new(), sends: 0, lookups: 0,
-        charge_receipt: None, targets: list.new(), tracking: None, partner: take p))
+    list.push(
+        mut w.jobs,
+        Job(
+            id: terms.job,
+            terms: clone(terms),
+            ordinal,
+            slot: None,
+            work: Dispatch,
+            step_id: None,
+            attempt: 0,
+            journal: Empty,
+            hold: None,
+            terminal_outcome: None,
+            provider_key: list.new(),
+            sends: 0,
+            lookups: 0,
+            charge_receipt: None,
+            targets: list.new(),
+            tracking: None,
+            partner: take p,
+        ),
+    )
     Some(take receipt)
 }
 
@@ -194,10 +257,20 @@ pub fn init(script: Script) -> World {
     take w
 }
 
-fn quota_change(mut pool: reservation.quota.Pool, mut j: Job, cmd: reservation.quota.Command,
-    now: u64) {
-    match result.unwrap(reservation.quota.transition(pool, j.slot, fulfillment.slot(j.terms, 60000),
-        cmd, now)) {
+fn quota_change(
+    mut pool: reservation.quota.Pool,
+    mut j: Job,
+    cmd: reservation.quota.Command,
+    now: u64,
+) {
+    match result
+        .unwrap(reservation.quota.transition(
+        pool,
+        j.slot,
+        fulfillment.slot(j.terms, 60000),
+        cmd,
+        now,
+    )) {
         Apply(take next, take row, _) => {
             pool = take next;
             j.slot = Some(take row)
@@ -208,9 +281,20 @@ fn quota_change(mut pool: reservation.quota.Pool, mut j: Job, cmd: reservation.q
 
 fn target(j: Job, name: String) -> Target {
     let key = fulfillment.encode(((clone(j.terms.namespace) : Bytes), j.id, string.from(name)))
-    Target(name: string.from(name), receiver_key: take key, generation: 0, sends: 0, attempts: 0,
-        acks: 0, applies: 0, disposition: Due, due_ms: 0, reason: None, receipt: None,
-        dead_history: list.new())
+    Target(
+        name: string.from(name),
+        receiver_key: take key,
+        generation: 0,
+        sends: 0,
+        attempts: 0,
+        acks: 0,
+        applies: 0,
+        disposition: Due,
+        due_ms: 0,
+        reason: None,
+        receipt: None,
+        dead_history: list.new(),
+    )
 }
 
 pub fn lookup(receipts: List[fulfillment.Charge], key: Bytes) -> Option[fulfillment.Charge] {
@@ -225,8 +309,10 @@ pub fn lookup(receipts: List[fulfillment.Charge], key: Bytes) -> Option[fulfillm
 pub fn cas(mut p: Partner, pair: Pair) {
     let before: Option[Pair] = clone(p.sink)
     compare(mut p, pair)
-    list.push(mut p.comparisons, Comparison(sent: clone(pair), before: take before, after: clone(
-        p.sink)))
+    list.push(
+        mut p.comparisons,
+        Comparison(sent: clone(pair), before: take before, after: clone(p.sink)),
+    )
 }
 
 fn compare(mut p: Partner, pair: Pair) {
@@ -296,21 +382,31 @@ fn delivery(mut w: World, mut j: Job, first: u64) -> Option[String] {
         let t: Target = clone(j.targets[i])
         match t.disposition {
             Due if t.due_ms <= w.now_ms => {
-                list.push(mut w.attempts, DeliveryAttempt(job: j.id, target: string.from(t.name),
-                    key: clone(t.receiver_key), generation: t.generation, at: w.now_ms))
+                list.push(
+                    mut w.attempts,
+                    DeliveryAttempt(
+                        job: j.id,
+                        target: string.from(t.name),
+                        key: clone(t.receiver_key),
+                        generation: t.generation,
+                        at: w.now_ms,
+                    ),
+                )
                 j.targets[i].sends += 1
                 j.targets[i].attempts += 1
                 j.targets[i].disposition = Sent
                 return Some("Sent target event")
             },
             Sent => {
-                if (w.poison && t.name == "analytics") || (w.script == Poison && t.name ==
-                    "receipt_email" && t.sends == 1) {
+                if (w.poison && t.name == "analytics")
+                    || (w.script == Poison && t.name == "receipt_email" && t.sends == 1) {
                     j.targets[i].reason = Some("Receiver refused before application")
                     if t.attempts >= 3 {
                         j.targets[i].disposition = DLQ
-                        list.push(mut j.targets[i].dead_history, string.from(
-                            "Receiver refused before application"))
+                        list.push(
+                            mut j.targets[i].dead_history,
+                            string.from("Receiver refused before application"),
+                        )
                         return Some("Analytics exhausted three attempts")
                     }
                     j.targets[i].due_ms = w.now_ms + 1000 * t.attempts
@@ -324,8 +420,10 @@ fn delivery(mut w: World, mut j: Job, first: u64) -> Option[String] {
                     }
                 }
                 if !exists {
-                    list.push(mut w.effects, Effect(job: j.id, target: string.from(t.name),
-                        key: clone(t.receiver_key)))
+                    list.push(
+                        mut w.effects,
+                        Effect(job: j.id, target: string.from(t.name), key: clone(t.receiver_key)),
+                    )
                     j.targets[i].applies += 1
                 }
                 j.targets[i].receipt = Some(clone(t.receiver_key))
@@ -385,8 +483,8 @@ fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option
             }
             let _ = list.remove(mut w.queue, 0)
             quota_change(mut w.pool, mut j, Phase(Reserve), w.now_ms);
-            if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state ==
-                Prepared {
+            if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state
+                == Prepared {
                 j.work = Confirm
             } else {
                 j.work = Parked;
@@ -402,8 +500,10 @@ fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option
                 return Some("Prepare deadline freed the held slot before confirmation")
             }
             quota_change(mut w.pool, mut j, Phase(Commit), w.now_ms)
-            let id = StepId(run: Run(store_hi: 1, store_lo: 1, branch: 0, version: w.tick + 1,
-                index: 0), index: 0)
+            let id = StepId(
+                run: Run(store_hi: 1, store_lo: 1, branch: 0, version: w.tick + 1, index: 0),
+                index: 0,
+            )
             list.push(mut w.runs, clone(id))
             j.provider_key = fulfillment.encode(id);
             j.step_id = Some(take id);
@@ -419,8 +519,14 @@ fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option
         Send => {
             j.sends += 1
             if lookup(w.provider, j.provider_key) == None {
-                list.push(mut w.provider, fulfillment.Charge(terms: clone(j.terms), key: clone(
-                    j.provider_key), approved: j.terms.token != b"decline"))
+                list.push(
+                    mut w.provider,
+                    fulfillment.Charge(
+                        terms: clone(j.terms),
+                        key: clone(j.provider_key),
+                        approved: j.terms.token != b"decline",
+                    ),
+                )
             }
             j.work = if w.script == Crash {
                 Reopen
@@ -461,7 +567,7 @@ fn advance(mut w: World, mut j: Job, target_first: u64, publish: bool) -> Option
             quota_change(mut w.pool, mut j, Completed, w.now_ms)
             if receipt.approved {
                 stage(mut j.partner, "Charged")
-                for name in["warehouse", "receipt_email", "analytics"] {
+                for name in ["warehouse", "receipt_email", "analytics"] {
                     let row = target(j, name);
                     list.push(mut j.targets, take row)
                 }
@@ -488,10 +594,13 @@ pub fn next_due(w: World) -> Option[u64] {
     for j in w.jobs {
         for t in j.targets {
             if t.disposition == Due && t.due_ms > w.now_ms {
-                if t.due_ms < (match due {
-                    Some(v) => v,
-                    None => 18446744073709551615u64
-                }) {
+                if t.due_ms
+                    < (
+                        match due {
+                            Some(v) => v,
+                            None => 18446744073709551615u64
+                        }
+                    ) {
                     due = Some(t.due_ms)
                 }
             }

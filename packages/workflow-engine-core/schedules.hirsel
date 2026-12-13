@@ -35,8 +35,10 @@ fn observe(mut g: Graph, w: world.World, prior: Bytes, budget: bool) -> (Bytes, 
 }
 
 fn fair_step(mut w: world.World) -> bool {
-    if list.len(w.jobs[0].targets) == 3 && w.jobs[0].targets[2].disposition == DLQ &&
-        w.jobs[0].work == Done && w.jobs[0].targets[2].generation < 2 {
+    if list.len(w.jobs[0].targets) == 3
+        && w.jobs[0].targets[2].disposition == DLQ
+        && w.jobs[0].work == Done
+        && w.jobs[0].targets[2].generation < 2 {
         let generation = w.jobs[0].targets[2].generation
         world.redrive(mut w, generation)
         return true
@@ -90,7 +92,7 @@ fn interleave(mut g: Graph, w: world.World, from: Bytes) {
     }
     for i in 0u64 .. list.len(w.jobs) {
         for target in 0u64 .. 3u64 {
-            for publish in[true, false] {
+            for publish in [true, false] {
                 let mut candidate: world.World = clone(w)
                 if world.work_at(mut candidate, i, target, publish) {
                     converge(mut g, mut candidate, key)
@@ -103,15 +105,16 @@ fn interleave(mut g: Graph, w: world.World, from: Bytes) {
 }
 
 fn deviations(mut g: Graph, w: world.World, from: Bytes) {
-    if list.len(w.jobs[0].targets) == 3 && w.jobs[0].targets[2].generation == 1 &&
-        w.jobs[0].targets[2].disposition == Due {
+    if list.len(w.jobs[0].targets) == 3
+        && w.jobs[0].targets[2].generation == 1
+        && w.jobs[0].targets[2].disposition == Due {
         let mut repeat: world.World = clone(w)
         repeat.poison = true
         interleave(mut g, repeat, from)
     }
     for i in 0u64 .. list.len(w.jobs) {
         for target in 0u64 .. 3u64 {
-            for publish in[true, false] {
+            for publish in [true, false] {
                 let mut step: world.World = clone(w)
                 if world.work_at(mut step, i, target, publish) {
                     interleave(mut g, step, from)

@@ -8,8 +8,12 @@ type ServerJob: send {
 }
 
 fn serve_job(take job: ServerJob) -> Result[runner.Ended, runner.StartError] waits {
-    let ServerJob(config: take p, stop: take stop, status: take status, handoff: take handoff) =
-        take job
+    let ServerJob(
+        config: take p,
+        stop: take stop,
+        status: take status,
+        handoff: take handoff,
+    ) = take job
     runner.operate(take p, take stop, status, Some(take handoff))
 }
 
@@ -27,18 +31,27 @@ fn start_place(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -
     cfg.sizes.group_bytes = Some(65536)
     cfg.max_sessions = 4
     let (stop, stopped): (Sender[()], Receiver[()]) = channel.new(1)
-    let (handoff, hand): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) =
-        channel.new(1)
+    let (
+        handoff,
+        hand,
+    ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1)
     let status = result.unwrap(runner.status_root())
     let allowance = result.unwrap(runner.operate_bytes(cfg)) + 134217728u64
-    let job = ServerJob(config: take cfg, stop: take stopped, status: latest.handle(status),
-        handoff: take handoff)
+    let job = ServerJob(
+        config: take cfg,
+        stop: take stopped,
+        status: latest.handle(status),
+        handoff: take handoff,
+    )
     let running = task.spawn(tasks, bytes allowance, take job, serve_job)
     if let Ok(take phases) = channel.receive(hand) {
         while let Ok(phase) = channel.receive(phases) {
             if let Ready = phase {
-                return Serving(running: take running, stop: take stop, address: option.unwrap(
-                    latest.read(status).addr))
+                return Serving(
+                    running: take running,
+                    stop: take stop,
+                    address: option.unwrap(latest.read(status).addr),
+                )
             }
         }
     }
@@ -54,23 +67,46 @@ fn stop_place(take server: Serving) waits {
     let _ = result.unwrap(result.unwrap(task.join(take running)))
 }
 
-fn connect(address: Addr, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    runner.client.Client waits {
+fn connect(
+    address: Addr,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+) -> runner.client.Client waits {
     let keys = result.unwrap(runner.client.entry_keys(code.describe(register)))
     let mut token: Bytes = list.with_capacity(16u64)
     host.random(random, mut token)
-    let source: runner.credential.Credential = Provider(fn() -> Option[Bytes] {
-        Some(clone(token))
-    })
-    result.unwrap(runner.client.client_at(tasks, net, clock, random, keys, std.wsock.defaults(
-        std.http_origin.native_origin()), address, string.as_bytes("127.0.0.1"), take source, None,
-        5000u64))
+    let source: runner.credential.Credential = Provider(
+        fn() -> Option[Bytes] {
+            Some(clone(token))
+        },
+    )
+    result
+        .unwrap(runner.client.client_at(
+        tasks,
+        net,
+        clock,
+        random,
+        keys,
+        std.wsock.defaults(std.http_origin.native_origin()),
+        address,
+        string.as_bytes("127.0.0.1"),
+        take source,
+        None,
+        5000u64,
+    ))
 }
 
 fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Receipt, u64) waits {
     let req = coreledger.ledger.Request(request_id: id, debit: 0, credit: 2, amount: amount)
-    let reply = result.unwrap(runner.client.call(mut client, runner.client.transact_entry(
-        code.describe(transfer)), take req, 5000u32))
+    let reply = result
+        .unwrap(runner.client.call(
+        mut client,
+        runner.client.transact_entry(code.describe(transfer)),
+        take req,
+        5000u32,
+    ))
     let runner.client.Replied(answer: take answer, version) = take reply
     let Returned(Ok(take receipt)) = take answer else {
         fail("transfer did not return")
@@ -80,36 +116,56 @@ fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Rec
 
 fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscription[Book] waits {
     let slots = result.unwrap(statement_slots())
-    result.unwrap(runner.client.subscribe(mut client, runner.client.query_entry(code.describe(
-        statement), take slots), (), 5000))
+    result
+        .unwrap(runner.client.subscribe(
+        mut client,
+        runner.client.query_entry(code.describe(statement), take slots),
+        (),
+        5000,
+    ))
 }
 
-fn expect_statement(mut client: runner.client.Client, sub: runner.client.Subscription[Book],
-    version: u64, receipt: Receipt) waits {
+fn expect_statement(
+    mut client: runner.client.Client,
+    sub: runner.client.Subscription[Book],
+    version: u64,
+    receipt: Receipt,
+) waits {
     let seen = result.unwrap(runner.client.seen_at(mut client, sub, version, 5000))
     if list.len(seen.rows) != 1 {
         fail("subscription did not deliver exactly one journal posting")
     }
     let data: Bytes = option.unwrap(clone(seen.rows[0].value))
     let posting: Receipt = result.unwrap(std.codec.decode(std.codec.of(), data))
-    if !coreledger.ledger.conserved(seen.value) || seen.value.posted != 1 ||
-        seen.value.balances[0] != 9750 || seen.value.balances[2] != 250 || posting != receipt {
+    if !coreledger.ledger.conserved(seen.value)
+        || seen.value.posted != 1
+        || seen.value.balances[0] != 9750
+        || seen.value.balances[2] != 250
+        || posting != receipt {
         fail("published balances or journal differ from the acknowledged receipt")
     }
 }
 
 @test
-fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), ()] waits {
+fn live_statement_and_reopened_retry(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+) -> Result[(), ()] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let first = start_place(dir, clock, random, tasks, net)
     let mut client = connect(first.address, clock, random, tasks, net)
     let sub = subscribe_statement(mut client)
     let initial = result.unwrap(runner.client.seen_at(mut client, sub, 0, 5000))
-    if list.len(initial.rows) != 0 || initial.value.posted != 0 || list.len(
-        initial.value.balances) != 3 || initial.value.balances[0] != 10000 ||
-        initial.value.balances[1] != 5000 || initial.value.balances[2] != 0 {
+    if list.len(initial.rows) != 0
+        || initial.value.posted != 0
+        || list.len(initial.value.balances) != 3
+        || initial.value.balances[0] != 10000
+        || initial.value.balances[1] != 5000
+        || initial.value.balances[2] != 0 {
         fail("the new subscriber did not see opening balances")
     }
     let (receipt, version) = call_transfer(mut client, 41, 250)
@@ -143,8 +199,10 @@ fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, 
         last = at
     }
     let recent = result.unwrap(runner.client.seen_at(mut again, new_sub, last, 5000))
-    if recent.value.posted != 9 || list.len(recent.rows) != 8 || recent.value.balances[0] != 9742 ||
-        recent.value.balances[2] != 258 {
+    if recent.value.posted != 9
+        || list.len(recent.rows) != 8
+        || recent.value.balances[0] != 9742
+        || recent.value.balances[2] != 258 {
         fail("the statement did not advance its eight-posting window")
     }
     for i in 0u64 .. 8u64 {
@@ -163,8 +221,12 @@ fn live_statement_and_reopened_retry(parent: Dir, clock: Clock, random: Random, 
 /// bug: a derived Store opens the wrong merchant or advances a projection without its source position.
 /// oracle: six separately opened disk Stores, their direct cut versions and their opening balances.
 @test
-fn six_merchant_follower_cuts(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(),
-    ()] waits {
+fn six_merchant_follower_cuts(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
     let mut name = string.with_capacity(48)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     result.unwrap(std.dir.create_dir(dir, "reconciliation"))
@@ -173,12 +235,17 @@ fn six_merchant_follower_cuts(parent: Dir, clock: Clock, random: Random, tasks: 
         result.unwrap(std.dir.create_dir(dir, merchant))
         let disk = result.unwrap(host.open_dir(dir, merchant))
         let mut db = result.unwrap(store.open(tasks, disk, clock, random, market_opening()))
-        let h = result.unwrap(store.bind_declaration(mut db, Migrate, code.callable(member_schema(
-            i))))
-        let edit = result.unwrap(store.run(mut db, None, h, fn(mut tx, handles) -> Result[(),
-            store.Error] {
-            open_book(mut tx, handles, 0)
-        }))
+        let h = result
+            .unwrap(store.bind_declaration(mut db, Migrate, code.callable(member_schema(i))))
+        let edit = result
+            .unwrap(store.run(
+            mut db,
+            None,
+            h,
+            fn(mut tx, handles) -> Result[(), store.Error] {
+                open_book(mut tx, handles, 0)
+            },
+        ))
         let Committed(done) = edit else {
             fail("merchant genesis")
         }

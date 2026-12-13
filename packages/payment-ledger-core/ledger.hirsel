@@ -12,8 +12,12 @@ pub type Book: codec + send {
     posted: u64,
 }
 
-pub type Refusal: codec + key + send = InvalidAmount | UnknownAccount | SelfTransfer
-    | InsufficientFunds | ConflictingPayload
+pub type Refusal: codec + key + send =
+    InvalidAmount
+    | UnknownAccount
+    | SelfTransfer
+    | InsufficientFunds
+    | ConflictingPayload
 
 pub type Outcome: codec + key + send = Posted(u64) | Declined(Refusal)
 
@@ -76,8 +80,12 @@ pub fn decide(mut book: Book, request: Request, previous: Option[Receipt]) -> De
 }
 
 // Only a successful new posting can consume headroom promised to a reservation.
-pub fn decide_with_holds(mut book: Book, request: Request, previous: Option[Receipt],
-    credit_reserved: u64) -> Decision {
+pub fn decide_with_holds(
+    mut book: Book,
+    request: Request,
+    previous: Option[Receipt],
+    credit_reserved: u64,
+) -> Decision {
     if credit_reserved == 0 {
         return decide(mut book, request, previous)
     }
@@ -85,8 +93,9 @@ pub fn decide_with_holds(mut book: Book, request: Request, previous: Option[Rece
     let decision = decide(mut proposed, request, previous)
     if let New(r) = view decision {
         if let Posted(_) = r.outcome {
-            let room: u64 = int.narrow(9223372036854775807i64 - proposed.balances[int.widen(
-                request.credit)])
+            let room: u64 = int.narrow(
+                9223372036854775807i64 - proposed.balances[int.widen(request.credit)],
+            )
             if room < credit_reserved {
                 return New(Receipt(request: clone(request), outcome: Declined(InvalidAmount)))
             }

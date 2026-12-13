@@ -109,11 +109,25 @@ fn project(j: world.Job) -> Job {
     } else {
         "None"
     }
-    Job(id: j.id, terms: clone(j.terms), ordinal: j.ordinal, slot: take slot, work: clone(j.work),
-        step_id: clone(j.step_id), attempt: j.attempt, journal: clone(j.journal), hold: clone(
-        j.hold), terminal_outcome: clone(j.terminal_outcome), provider_key: clone(j.provider_key),
-        sends: j.sends, lookups: j.lookups, charge_receipt: clone(j.charge_receipt), targets: clone(
-        j.targets), tracking: clone(j.tracking), partner: clone(j.partner))
+    Job(
+        id: j.id,
+        terms: clone(j.terms),
+        ordinal: j.ordinal,
+        slot: take slot,
+        work: clone(j.work),
+        step_id: clone(j.step_id),
+        attempt: j.attempt,
+        journal: clone(j.journal),
+        hold: clone(j.hold),
+        terminal_outcome: clone(j.terminal_outcome),
+        provider_key: clone(j.provider_key),
+        sends: j.sends,
+        lookups: j.lookups,
+        charge_receipt: clone(j.charge_receipt),
+        targets: clone(j.targets),
+        tracking: clone(j.tracking),
+        partner: clone(j.partner),
+    )
 }
 
 pub type JobView: codec {
@@ -171,33 +185,61 @@ fn render(w: world.World) -> StageView {
                 charges += 1
             }
         }
-        list.push(mut jobs, JobView(id: j.id, status: status(j), job: project(j),
-            psp_charges: charges, provider_receipt: world.lookup(w.provider, j.provider_key)))
+        list.push(
+            mut jobs,
+            JobView(
+                id: j.id,
+                status: status(j),
+                job: project(j),
+                psp_charges: charges,
+                provider_receipt: world.lookup(w.provider, j.provider_key),
+            ),
+        )
         if list.len(j.targets) == 3 && j.targets[2].disposition == DLQ {
             ready = true
         }
     }
     let mut controls: List[Control] = list.new()
-    for name in["crash_psp", "poison_analytics", "redrive_analytics", "deliver_stale_webhook",
-        "burst_six", "change_payload_on_replay"] {
+    for name in [
+        "crash_psp",
+        "poison_analytics",
+        "redrive_analytics",
+        "deliver_stale_webhook",
+        "burst_six",
+        "change_payload_on_replay",
+    ] {
         let enabled = name != "redrive_analytics" || ready
-        list.push(mut controls, Control(id: string.from(name), eligible: enabled,
-            reason: if enabled {
-            ""
-        } else {
-            "Analytics must be in the DLQ first"
-        }))
+        list.push(
+            mut controls,
+            Control(
+                id: string.from(name),
+                eligible: enabled,
+                reason: if enabled {
+                    ""
+                } else {
+                    "Analytics must be in the DLQ first"
+                },
+            ),
+        )
     }
     let mut events: List[world.Event] = list.new()
     let end = list.len(w.events)
     for i in (end - order.min(end, 32u64)) .. end {
         list.push(mut events, clone(w.events[i]))
     }
-    StageView(tick: w.tick, now_ms: w.now_ms, next_due_ms: world.next_due(w),
+    StageView(
+        tick: w.tick,
+        now_ms: w.now_ms,
+        next_due_ms: world.next_due(w),
         focus_job: if list.len(jobs) > 0 {
-        Some(41u64)
-    } else {
-        None
-    }, quota: clone(w.pool), jobs: take jobs, events: take events, controls: take controls,
-        script: clone(w.script))
+            Some(41u64)
+        } else {
+            None
+        },
+        quota: clone(w.pool),
+        jobs: take jobs,
+        events: take events,
+        controls: take controls,
+        script: clone(w.script),
+    )
 }

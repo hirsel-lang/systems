@@ -16,8 +16,20 @@ pub type Merchant: codec {
     declined: List[ledger.Receipt],
 }
 
-pub type Event: codec = Woke | Submitted | Booked | BusinessRefusal(ledger.Refusal) | Replayed
-    | ReplyLost | Moved | Fenced | HostDown | NoRoute | Flushed(u64) | Spilled(Tier) | Slept
+pub type Event: codec =
+    Woke
+    | Submitted
+    | Booked
+    | BusinessRefusal(ledger.Refusal)
+    | Replayed
+    | ReplyLost
+    | Moved
+    | Fenced
+    | HostDown
+    | NoRoute
+    | Flushed(u64)
+    | Spilled(Tier)
+    | Slept
 
 pub type Packet: codec {
     event: Event,
@@ -48,17 +60,37 @@ pub fn init_world(seed: u32) -> World {
     for id in 0u32 .. 6u32 {
         let placement = fleet.genesis(int.widen(id), (id + seed % 3) % 3)
         fleet.advertise(mut members, placement)
-        list.push(mut merchants, Merchant(placement: take placement, escrow: split.empty(),
-            active: id < 2, last_use: 0, book: ledger.opening(), pending: list.new(),
-            segments: list.new(), declined: list.new()))
+        list.push(
+            mut merchants,
+            Merchant(
+                placement: take placement,
+                escrow: split.empty(),
+                active: id < 2,
+                last_use: 0,
+                book: ledger.opening(),
+                pending: list.new(),
+                segments: list.new(),
+                declined: list.new(),
+            ),
+        )
     }
-    World(fleet: take members, checkout: take checkout, orders: list.new(),
-        merchants: take merchants, packets: list.new(), tick: 0, next_request: 1, reply: None)
+    World(
+        fleet: take members,
+        checkout: take checkout,
+        orders: list.new(),
+        merchants: take merchants,
+        packets: list.new(),
+        tick: 0,
+        next_request: 1,
+        reply: None,
+    )
 }
 
 fn packet(mut w: World, event: Event, shard: u32, source: u32, target: u32) {
-    list.push(mut w.packets, Packet(event: clone(event), shard: shard, source: source,
-        target: target, born: w.tick))
+    list.push(
+        mut w.packets,
+        Packet(event: clone(event), shard: shard, source: source, target: target, born: w.tick),
+    )
 }
 
 fn find_receipt(rows: List[ledger.Receipt], id: u64) -> Option[ledger.Receipt] {
@@ -161,16 +193,31 @@ fn submit(mut w: World, shard: u32, req: ledger.Request) {
     write(mut w, shard, host, epoch, req)
 }
 
-pub fn submit_transfer(take state: World, request_id: u64, shard: u32, debit: u32, credit: u32,
-    amount: i64) -> World {
+pub fn submit_transfer(
+    take state: World,
+    request_id: u64,
+    shard: u32,
+    debit: u32,
+    credit: u32,
+    amount: i64,
+) -> World {
     let mut w = take state
-    submit(mut w, shard, ledger.Request(request_id: request_id, debit: debit, credit: credit,
-        amount: amount))
+    submit(
+        mut w,
+        shard,
+        ledger.Request(request_id: request_id, debit: debit, credit: credit, amount: amount),
+    )
     take w
 }
 
-pub fn drop_reply_and_retry(take state: World, request_id: u64, shard: u32, debit: u32, credit: u32,
-    amount: i64) -> World {
+pub fn drop_reply_and_retry(
+    take state: World,
+    request_id: u64,
+    shard: u32,
+    debit: u32,
+    credit: u32,
+    amount: i64,
+) -> World {
     let mut w = take state
     let req = ledger.Request(request_id: request_id, debit: debit, credit: credit, amount: amount)
     submit(mut w, shard, req)
@@ -199,8 +246,9 @@ fn relocate(mut w: World, shard: u32, target: u32) {
 
 pub fn move_shard(take state: World, shard: u32, target_host: u32) -> World {
     let mut w = take state
-    if (int.widen(shard) : u64) < list.len(w.merchants) && (int.widen(target_host) : u64) < 3u64 &&
-        fleet.online(w.fleet, target_host) {
+    if (int.widen(shard) : u64) < list.len(w.merchants)
+        && (int.widen(target_host) : u64) < 3u64
+        && fleet.online(w.fleet, target_host) {
         relocate(mut w, shard, target_host)
     } else {
         packet(mut w, NoRoute, shard, CLIENT, target_host)
@@ -218,16 +266,26 @@ fn unused(mut w: World, shard: u32) -> u64 {
     id
 }
 
-pub fn send_stale_write(take state: World, shard: u32, old_host: u32, old_epoch: u64,
-    amount: i64) -> World {
+pub fn send_stale_write(
+    take state: World,
+    shard: u32,
+    old_host: u32,
+    old_epoch: u64,
+    amount: i64,
+) -> World {
     let mut w = take state
     let id = if (int.widen(shard) : u64) < list.len(w.merchants) {
         unused(mut w, shard)
     } else {
         0u64
     }
-    write(mut w, shard, old_host, old_epoch, ledger.Request(request_id: id, debit: 0, credit: 1,
-        amount: amount))
+    write(
+        mut w,
+        shard,
+        old_host,
+        old_epoch,
+        ledger.Request(request_id: id, debit: 0, credit: 1, amount: amount),
+    )
     take w
 }
 
@@ -287,8 +345,11 @@ pub fn burst_transfers(take state: World, count: u32) -> World {
         let shard = n % 6
         let id = unused(mut w, shard)
         let debit = (n / 6) % 2
-        submit(mut w, shard, ledger.Request(request_id: id, debit: debit, credit: 1 - debit,
-            amount: 1))
+        submit(
+            mut w,
+            shard,
+            ledger.Request(request_id: id, debit: debit, credit: 1 - debit, amount: 1),
+        )
     }
     take w
 }
@@ -330,8 +391,16 @@ pub fn order_index(w: World, id: u64) -> Option[u64] {
     None
 }
 
-pub fn submit_split(mut w: World, id: u64, source: u32, merchant: u32, platform: u32, gross: i64,
-    fee: i64, expires_at: u64) {
+pub fn submit_split(
+    mut w: World,
+    id: u64,
+    source: u32,
+    merchant: u32,
+    platform: u32,
+    gross: i64,
+    fee: i64,
+    expires_at: u64,
+) {
     let plan = result.unwrap(split.plan(id, source, merchant, platform, gross, fee, expires_at))
     let prior = order_index(w, id)
     let existing: Option[reservation.order.Order] = match prior {
@@ -351,8 +420,9 @@ fn advance(mut w: World, index: u64) {
     let next = result.unwrap(reservation.order.decide(w.orders[index].saved, Wake, w.tick))
     w.orders[index].saved = take next
     if let Some(take receipt) = replace(mut w.orders[index].awaiting, None) {
-        w.orders[index].saved = result.unwrap(reservation.order.decide(w.orders[index].saved,
-            Received(take receipt), w.tick))
+        w.orders[index]
+            .saved = result
+            .unwrap(reservation.order.decide(w.orders[index].saved, Received(take receipt), w.tick))
         return
     }
     let eligible = reservation.order.eligible(w.orders[index].saved)

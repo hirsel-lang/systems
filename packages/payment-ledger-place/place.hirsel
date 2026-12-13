@@ -14,10 +14,17 @@ type Tables: shareable + send {
 fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let book = store.declare_cell(mut d, "book", (std.codec.of() : std.codec.Codec[Book]))?
     let receipts: store.TableDecl[u64, Receipt] = store.declare_table(mut d, "receipts")?
-    let journal = store.declare_seq_table(mut d, "journal", (std.codec.of() : std.codec.Codec[
-        Receipt]))?
-    Ok(Tables(book: take book, receipts: store.finish(mut d, take receipts)?,
-        journal: store.finish_seq(mut d, take journal)?, market: None))
+    let journal = store.declare_seq_table(
+        mut d,
+        "journal",
+        (std.codec.of() : std.codec.Codec[Receipt]),
+    )?
+    Ok(Tables(
+        book: take book,
+        receipts: store.finish(mut d, take receipts)?,
+        journal: store.finish_seq(mut d, take journal)?,
+        market: None,
+    ))
 }
 
 fn open_book(mut tx: store.Tx, h: Tables, _boot_ns: u64) -> Result[(), store.Error] {
@@ -27,8 +34,12 @@ fn open_book(mut tx: store.Tx, h: Tables, _boot_ns: u64) -> Result[(), store.Err
     Ok(())
 }
 
-fn transfer(mut tx: store.Tx, h: Tables, _caller: runner.Caller, take req: Request) -> Result[
-    Receipt, coreledger.ledger.Refusal] {
+fn transfer(
+    mut tx: store.Tx,
+    h: Tables,
+    _caller: runner.Caller,
+    take req: Request,
+) -> Result[Receipt, coreledger.ledger.Refusal] {
     let previous = result.unwrap(store.fetch(tx, h.receipts, req.request_id))
     let mut book = option.unwrap(result.unwrap(store.cell_fetch(tx, h.book)))
     let reserved = match h.market {
@@ -68,16 +79,31 @@ fn statement_slots() -> Result[runner.Slots[Tables], runner.RegisterError] {
 fn statement(tx: store.Tx, h: Tables, take _input: ()) -> Result[runner.Answer[Book], Capacity] {
     let book = option.unwrap(result.unwrap(store.cell_fetch(tx, h.book)))
     let mut covers = runner.covers()
-    result.unwrap(runner.cover_seq(mut covers, "journal", h.journal, Included(int.saturating_sub(
-        book.posted, 8u64)), Excluded(book.posted)))
+    result
+        .unwrap(runner.cover_seq(
+        mut covers,
+        "journal",
+        h.journal,
+        Included(int.saturating_sub(book.posted, 8u64)),
+        Excluded(book.posted),
+    ))
     Ok(runner.Answer(value: take book, covers: take covers))
 }
 
 fn register(mut entries: runner.Registry[(), Tables]) -> Result[(), runner.RegisterError] {
     runner.takeover(mut entries, code.describe(open_book))?
-    runner.transact_recovered(mut entries, code.describe(transfer), 1048576u64,
-        runner.DEFAULT_STEPS)?
+    runner.transact_recovered(
+        mut entries,
+        code.describe(transfer),
+        1048576u64,
+        runner.DEFAULT_STEPS,
+    )?
     let slots = statement_slots()?
-    runner.query(mut entries, code.describe(statement), take slots, 1048576u64,
-        runner.DEFAULT_STEPS)
+    runner.query(
+        mut entries,
+        code.describe(statement),
+        take slots,
+        1048576u64,
+        runner.DEFAULT_STEPS,
+    )
 }

@@ -4,7 +4,13 @@ type Admission = workflow_engine_core.fulfillment.Admission
 
 type Observation = workflow_engine_core.fulfillment.Observation
 
-type Phase: codec + key + send = Queued | Prepared | Charging | Reconcile | Approved | Declined
+type Phase: codec + key + send =
+    Queued
+    | Prepared
+    | Charging
+    | Reconcile
+    | Approved
+    | Declined
     | Expired
 
 type Job: codec + send {
@@ -44,28 +50,49 @@ fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let jobs: store.TableDecl[u64, Job] = store.declare_table(mut d, "jobs")?
     let queue: store.TableDecl[u64, Queue] = store.declare_table(mut d, "queue")?
     let ids: store.TableDecl[u64, u64] = store.declare_table(mut d, "fifo")?
-    let due: store.TableDecl[runner.triggers.Id, u64] = store.declare_table(mut d, "target_retry_due")?
+    let due: store.TableDecl[
+        runner.triggers.Id,
+        u64,
+    ] = store.declare_table(mut d, "target_retry_due")?
     let tr = runner.triggers.declare_tables(mut d)?
     let st = runner.steps.declare_tables(mut d, clone(tr))?
     let workers = coordination.delivery.declare_tables(mut d, tr, st)?
-    Ok(Tables(jobs: store.finish(mut d, take jobs)?, order_ids: store.finish(mut d, take ids)?,
-        queue: store.finish(mut d, take queue)?, retry_due: store.finish(mut d, take due)?,
-        triggers: take tr, steps: take st, workers: take workers,
+    Ok(Tables(
+        jobs: store.finish(mut d, take jobs)?,
+        order_ids: store.finish(mut d, take ids)?,
+        queue: store.finish(mut d, take queue)?,
+        retry_due: store.finish(mut d, take due)?,
+        triggers: take tr,
+        steps: take st,
+        workers: take workers,
         fanout: coordination.fanout.declare_tables(mut d)?,
-        outbox: coordination.outbox.declare_tables(mut d)?))
+        outbox: coordination.outbox.declare_tables(mut d)?,
+    ))
 }
 
 fn entries() -> runner.triggers.Entries {
     let mut e = runner.triggers.empty_entries()
     result.unwrap(coordination.delivery.allow(mut e, routes()))
-    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
-        dispatch)))))
-    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
-        confirm)))))
-    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.granted(code.describe(
-        charge)))))
-    result.unwrap(runner.triggers.allow(mut e, result.unwrap(runner.triggers.transact(code.describe(
-        probe)))))
+    result
+        .unwrap(runner.triggers.allow(
+        mut e,
+        result.unwrap(runner.triggers.transact(code.describe(dispatch))),
+    ))
+    result
+        .unwrap(runner.triggers.allow(
+        mut e,
+        result.unwrap(runner.triggers.transact(code.describe(confirm))),
+    ))
+    result
+        .unwrap(runner.triggers.allow(
+        mut e,
+        result.unwrap(runner.triggers.granted(code.describe(charge))),
+    ))
+    result
+        .unwrap(runner.triggers.allow(
+        mut e,
+        result.unwrap(runner.triggers.transact(code.describe(probe))),
+    ))
     take e
 }
 
@@ -85,21 +112,48 @@ fn get_queue(tx: store.Tx, h: Tables) -> Queue {
 }
 
 fn arm(mut tx: store.Tx, h: Tables) {
-    let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(), result.unwrap(
-        runner.triggers.transact(code.describe(dispatch))), (), AfterCommit))
+    let _ = result
+        .unwrap(runner.triggers.write(
+        mut tx,
+        h.triggers,
+        entries(),
+        result.unwrap(runner.triggers.transact(code.describe(dispatch))),
+        (),
+        AfterCommit,
+    ))
 }
 
 fn stage(mut tx: store.Tx, h: Tables, terms: Terms, status: Bytes) -> Result[u64, ()] {
-    Ok(coordination.outbox.stage(mut tx, h.outbox, h.workers, routes(), terms.namespace,
-        workflow_engine_core.fulfillment.encode(terms.job), Some(clone(status)),
-        coordination.outbox.Route(send_to: address("partner", "receive"), lookup: address("partner",
-        "lookup"), backoff_ms: 1000)) ?=> |_| ())
+    Ok(
+        coordination.outbox.stage(
+            mut tx,
+            h.outbox,
+            h.workers,
+            routes(),
+            terms.namespace,
+            workflow_engine_core.fulfillment.encode(terms.job),
+            Some(clone(status)),
+            coordination.outbox.Route(
+                send_to: address("partner", "receive"),
+                lookup: address("partner", "lookup"),
+                backoff_ms: 1000,
+            ),
+        )
+            ?=> |_| (),
+    )
 }
 
-fn submit(mut tx: store.Tx, h: Tables, c: runner.Caller, take terms: Terms) -> Result[Admission,
-    ()] {
-    if !operator(c) || terms.namespace != c.subject || terms.account != b"desk-eur" || terms.job ==
-        0 || terms.amount == 0 {
+fn submit(
+    mut tx: store.Tx,
+    h: Tables,
+    c: runner.Caller,
+    take terms: Terms,
+) -> Result[Admission, ()] {
+    if !operator(c)
+        || terms.namespace != c.subject
+        || terms.account != b"desk-eur"
+        || terms.job == 0
+        || terms.amount == 0 {
         return Error(())
     }
     if let Some(prior) = store.fetch(tx, h.jobs, terms.job) ?=> |_| () {
@@ -114,18 +168,45 @@ fn submit(mut tx: store.Tx, h: Tables, c: runner.Caller, take terms: Terms) -> R
     q.next = option.unwrap(int.checked_add(q.next, 1u64))
     store.put(mut tx, h.queue, 0u64, q) ?=> |_| ()
     let expiry = option.unwrap(int.checked_add(store.info(mut tx).at, 60000u64))
-    store.put(mut tx, h.jobs, terms.job, Job(receipt: clone(r), phase: Queued, expires: expiry,
-        slot: None, run: None, original: list.new(), charge: None, tracking: None, generation: 0,
-        probes: 0, recovery: false, redriven: list.new())) ?=> |_| ()
+    store.put(
+        mut tx,
+        h.jobs,
+        terms.job,
+        Job(
+            receipt: clone(r),
+            phase: Queued,
+            expires: expiry,
+            slot: None,
+            run: None,
+            original: list.new(),
+            charge: None,
+            tracking: None,
+            generation: 0,
+            probes: 0,
+            recovery: false,
+            redriven: list.new(),
+        ),
+    )
+        ?=> |_| ()
     let _ = stage(mut tx, h, terms, b"Accepted")?
     arm(mut tx, h)
     Ok(take r)
 }
 
-fn change(mut tx: store.Tx, mut q: Queue, mut job: Job, cmd: reservation.quota.Command) -> Result[
-    (), ()] {
-    match reservation.quota.transition(q.pool, job.slot, workflow_engine_core.fulfillment.slot(
-        job.receipt.terms, job.expires), cmd, store.info(mut tx).at) ?=> |_| () {
+fn change(
+    mut tx: store.Tx,
+    mut q: Queue,
+    mut job: Job,
+    cmd: reservation.quota.Command,
+) -> Result[(), ()] {
+    match reservation.quota.transition(
+        q.pool,
+        job.slot,
+        workflow_engine_core.fulfillment.slot(job.receipt.terms, job.expires),
+        cmd,
+        store.info(mut tx).at,
+    )
+        ?=> |_| () {
         Apply(take next, take row, _) => {
             q.pool = take next;
             job.slot = Some(take row)
@@ -147,11 +228,18 @@ fn dispatch(mut tx: store.Tx, h: Tables, c: runner.Caller, take _arg: ()) -> Res
     let mut j = option.unwrap(result.unwrap(store.fetch(tx, h.jobs, id)))
     change(mut tx, mut q, mut j, Phase(Reserve))?
     q.head += 1
-    if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state ==
-        Prepared {
+    if option.unwrap((clone(j.slot) : Option[reservation.quota.Row])).participant.state
+        == Prepared {
         j.phase = Prepared
-        let _ = result.unwrap(runner.triggers.write(mut tx, h.triggers, entries(), result.unwrap(
-            runner.triggers.transact(code.describe(confirm))), id, AfterCommit))
+        let _ = result
+            .unwrap(runner.triggers.write(
+            mut tx,
+            h.triggers,
+            entries(),
+            result.unwrap(runner.triggers.transact(code.describe(confirm))),
+            id,
+            AfterCommit,
+        ))
     } else {
         j.phase = Expired
     }
@@ -164,13 +252,25 @@ fn dispatch(mut tx: store.Tx, h: Tables, c: runner.Caller, take _arg: ()) -> Res
 }
 
 fn schedule(mut tx: store.Tx, h: Tables, mut j: Job, lookup: bool) {
-    let cmd = Call(terms: clone(j.receipt.terms), original: if lookup {
-        Some(clone(j.original))
-    } else {
-        None
-    }, generation: j.generation)
-    let run = result.unwrap(runner.steps.schedule(mut tx, h.steps, entries(), result.unwrap(
-        runner.triggers.granted(code.describe(charge))), cmd, 2, AfterCommit))
+    let cmd = Call(
+        terms: clone(j.receipt.terms),
+        original: if lookup {
+            Some(clone(j.original))
+        } else {
+            None
+        },
+        generation: j.generation,
+    )
+    let run = result
+        .unwrap(runner.steps.schedule(
+        mut tx,
+        h.steps,
+        entries(),
+        result.unwrap(runner.triggers.granted(code.describe(charge))),
+        cmd,
+        2,
+        AfterCommit,
+    ))
     if !lookup {
         j.original = result.unwrap(runner.steps.outside_key(runner.steps.StepId(run, index: 0)))
     }
@@ -213,8 +313,12 @@ fn probe(mut tx: store.Tx, h: Tables, c: runner.Caller, take key: (u64, u64)) ->
     Ok(())
 }
 
-fn recover(mut tx: store.Tx, h: Tables, c: runner.Caller, take key: (u64, runner.triggers.Id,
-    u64)) -> Result[(), ()] {
+fn recover(
+    mut tx: store.Tx,
+    h: Tables,
+    c: runner.Caller,
+    take key: (u64, runner.triggers.Id, u64),
+) -> Result[(), ()] {
     if !operator(c) {
         return Error(())
     }

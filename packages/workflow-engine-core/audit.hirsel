@@ -14,8 +14,14 @@ pub type Audit: codec {
 
 fn violation(mut a: Audit, j: u64, key: String, expected: String, actual: String) {
     if a.first_failure == None {
-        a.first_failure = Some(world.Failure(tick: a.checked_cut, job: j, key: string.from(key),
-            expected: string.from(expected), observed: string.from(actual)))
+        a
+            .first_failure = Some(world.Failure(
+            tick: a.checked_cut,
+            job: j,
+            key: string.from(key),
+            expected: string.from(expected),
+            observed: string.from(actual),
+        ))
     }
 }
 
@@ -102,18 +108,24 @@ fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
             runs += 1
         }
     }
-    if queued != (if j.work == Dispatch {
-        1u64
-    } else {
-        0u64
-    }) {
+    if queued
+        != (
+            if j.work == Dispatch {
+                1u64
+            } else {
+                0u64
+            }
+        ) {
         return false
     }
-    if runs != (if j.step_id != None && j.terminal_outcome == None {
-        1u64
-    } else {
-        0u64
-    }) {
+    if runs
+        != (
+            if j.step_id != None && j.terminal_outcome == None {
+                1u64
+            } else {
+                0u64
+            }
+        ) {
         return false
     }
     if j.partner.pending != None && !j.partner.drain {
@@ -140,8 +152,11 @@ fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
         return false
     }
     if j.charge_receipt == None {
-        return active && j.work != Done && j.work != Deliver && j.terminal_outcome == None &&
-            list.len(j.targets) == 0
+        return active
+            && j.work != Done
+            && j.work != Deliver
+            && j.terminal_outcome == None
+            && list.len(j.targets) == 0
     }
     if let Some(r) = j.charge_receipt {
         let mut matches = 0u64
@@ -154,14 +169,17 @@ fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
             return false
         }
         if !r.approved {
-            return !active && !held && list.len(j.targets) == 0 && j.terminal_outcome != None &&
-                (j.work == Deliver || (j.work == Done && !j.partner.drain))
+            return !active
+                && !held
+                && list.len(j.targets) == 0
+                && j.terminal_outcome != None
+                && (j.work == Deliver || (j.work == Done && !j.partner.drain))
         }
     }
     if active || held || list.len(j.targets) != 3 || j.terminal_outcome == None {
         return false
     }
-    for name in["warehouse", "receipt_email", "analytics"] {
+    for name in ["warehouse", "receipt_email", "analytics"] {
         let mut n = 0u64
         for t in j.targets {
             if t.name == name {
@@ -239,8 +257,10 @@ fn owned_evidence(w: world.World) -> bool {
             return false
         }
     }
-    queued == list.len(w.queue) && runs == list.len(w.runs) && sends == list.len(w.attempts) &&
-        effects == list.len(w.effects)
+    queued == list.len(w.queue)
+        && runs == list.len(w.runs)
+        && sends == list.len(w.attempts)
+        && effects == list.len(w.effects)
 }
 
 pub fn inspect(w: world.World) -> Audit {
@@ -248,16 +268,30 @@ pub fn inspect(w: world.World) -> Audit {
 }
 
 pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
-    let mut a = Audit(zero_duplicate_effects: true, quota_conservation: true,
-        monotone_partner_versions: true, no_lost_obligations: true, checked_cut: w.tick,
-        duplicates: 0, held_terms: 0, active_terms: 0, admission_count: list.len(w.admissions),
-        state_count: list.len(w.jobs), first_failure: clone(w.first_failure))
+    let mut a = Audit(
+        zero_duplicate_effects: true,
+        quota_conservation: true,
+        monotone_partner_versions: true,
+        no_lost_obligations: true,
+        checked_cut: w.tick,
+        duplicates: 0,
+        held_terms: 0,
+        active_terms: 0,
+        admission_count: list.len(w.admissions),
+        state_count: list.len(w.jobs),
+        first_failure: clone(w.first_failure),
+    )
     for i in 0u64 .. list.len(w.provider) {
         for k in 0u64 .. i {
             if w.provider[i].terms.job == w.provider[k].terms.job {
                 a.duplicates += 1;
-                violation(mut a, w.provider[i].terms.job, "PSP effect", "one charge",
-                    "duplicate charge")
+                violation(
+                    mut a,
+                    w.provider[i].terms.job,
+                    "PSP effect",
+                    "one charge",
+                    "duplicate charge",
+                )
             }
         }
     }
@@ -265,8 +299,13 @@ pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
         for k in 0u64 .. i {
             if w.effects[i].job == w.effects[k].job && w.effects[i].target == w.effects[k].target {
                 a.duplicates += 1;
-                violation(mut a, w.effects[i].job, w.effects[i].target, "one effect",
-                    "duplicate effect")
+                violation(
+                    mut a,
+                    w.effects[i].job,
+                    w.effects[i].target,
+                    "one effect",
+                    "duplicate effect",
+                )
             }
         }
     }
@@ -293,26 +332,46 @@ pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
         }
         if !versions(j.partner) {
             a.monotone_partner_versions = false
-            violation(mut a, j.id, "partner", "staged versions in increasing sink commit order",
-                "invalid sink or pending pair")
+            violation(
+                mut a,
+                j.id,
+                "partner",
+                "staged versions in increasing sink commit order",
+                "invalid sink or pending pair",
+            )
         }
         if !obligations(w, j, held, active) {
             a.no_lost_obligations = false
-            violation(mut a, j.id, "job", "one disposition per obligation",
-                "missing or inconsistent evidence")
+            violation(
+                mut a,
+                j.id,
+                "job",
+                "one disposition per obligation",
+                "missing or inconsistent evidence",
+            )
         }
     }
-    a.quota_conservation = a.quota_conservation && w.pool.capacity == capacity && w.pool.active <=
-        capacity && w.pool.free <= capacity && w.pool.held <= capacity && w.pool.free +
-        w.pool.held + w.pool.active == capacity && w.pool.held == a.held_terms && w.pool.active ==
-        a.active_terms
+    a
+        .quota_conservation = a.quota_conservation
+        && w.pool.capacity == capacity
+        && w.pool.active <= capacity
+        && w.pool.free <= capacity
+        && w.pool.held <= capacity
+        && w.pool.free + w.pool.held + w.pool.active == capacity
+        && w.pool.held == a.held_terms
+        && w.pool.active == a.active_terms
     if !a.quota_conservation {
         violation(mut a, 0, "psp-slots", "three conserved slots", "row or counter mismatch")
     }
     if !owned_evidence(w) {
         a.no_lost_obligations = false
-        violation(mut a, 0, "ownership", "each wake, attempt and effect belongs to a job",
-            "orphaned or missing evidence")
+        violation(
+            mut a,
+            0,
+            "ownership",
+            "each wake, attempt and effect belongs to a job",
+            "orphaned or missing evidence",
+        )
     }
     if a.admission_count != a.state_count {
         a.no_lost_obligations = false;
