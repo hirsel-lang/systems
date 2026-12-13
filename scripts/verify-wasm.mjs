@@ -8,7 +8,7 @@ assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(bytes)), [
 const {call} = await load(bytes, {crypto: webcrypto})
 const budget = {bytes: 4194304n, steps: 10000000n}
 function run(name, ...args) {
-    const outcome = call.browser[name](...args, budget)
+    const outcome = call.modules.browser.entries[name](...args, budget)
     assert.equal(outcome.tag, 'Returned', JSON.stringify(outcome, (_, v) =>
         typeof v === 'bigint' ? String(v) : v))
     return outcome.value

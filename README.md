@@ -69,7 +69,7 @@ The script runs both `hirsel build` and `hirsel sdk ts` with target `wasm32-unkn
 ```js
 import {load} from './index.js'
 
-const {call: {browser}} = await load(await fetch('./compute.wasm'))
+const {call: {modules: {browser: {entries: browser}}}} = await load(await fetch('./compute.wasm'))
 const budget = {bytes: 4194304n, steps: 10000000n}
 const returned = outcome => {
     if (outcome.tag !== 'Returned') throw new Error(outcome.tag)

@@ -12,7 +12,7 @@ import urllib.request
 import threading
 import time
 from certificates import create
-from receivers import Receivers
+from receivers import Receivers, exit_code, launch, signal_image
 
 def until(read, predicate, seconds=30):
     deadline=time.monotonic()+seconds
@@ -51,7 +51,7 @@ class Desk:
         except RuntimeError: return
         raise AssertionError(f'{name} unexpectedly authorized')
     def start(self,*flags):
-        self.process=subprocess.Popen([str(self.binary),*flags],cwd=self.directory,stdout=self.log,stderr=self.log)
+        self.process=subprocess.Popen(launch(self.binary,*flags),cwd=self.directory,stdout=self.log,stderr=self.log)
         def ready():
             assert self.process.poll() is None, 'server exited during startup'
             try:
@@ -61,17 +61,15 @@ class Desk:
     def stop(self,sig=signal.SIGTERM,after_signal=None):
         p=self.process
         if p and p.poll() is None:
-            name=subprocess.check_output(['ps','-o','comm=','-p',str(p.pid)],text=True).strip()
-            assert name=='workflow-place' and Path(f'/proc/{p.pid}/exe').resolve()==self.binary
-            p.send_signal(sig)
+            signal_image(p,self.binary,sig)
             if after_signal: after_signal()
             rc=p.wait(timeout=20)
-            assert rc == (0 if sig==signal.SIGTERM else -sig), (sig,rc)
+            assert rc == exit_code(sig), (sig,rc)
         self.process=None
     def call(self,name,*args):
         cmd=[os.environ.get('HIRSEL','hirsel'),'call',str(self.binary),'--set','place.n_place=16777216',
              '--url','ws://127.0.0.1:17741/hirsel', '--credential-env','WF_AUTH','--','main/'+name,*args]
-        p=subprocess.run(cmd,env={**os.environ,'WF_AUTH':self.operator.hex()},capture_output=True,text=True,timeout=25)
+        p=subprocess.run(cmd,env={**os.environ,'WF_AUTH':self.operator.hex().encode().hex()},capture_output=True,text=True,timeout=25)
         if p.returncode:raise RuntimeError(f'{name}: {p.stderr} {p.stdout}')
         value=json.loads(p.stdout)
         if value.get('tag')=='Returned':value=value['value']
@@ -341,14 +339,14 @@ def revision(desk):
     desk.stop(signal.SIGKILL)
     desk.fixture.leave_barrier.set()
     desk.binary=desk.revision
-    def launch(*args):
-        return subprocess.run([desk.binary,*args],cwd=desk.directory,text=True,capture_output=True,timeout=15)
-    old=launch()
-    assert old.returncode and 'activation' in old.stderr and 'this launch is image' in old.stderr,old
-    install=launch('--hirsel-install')
+    def run(*args):
+        return subprocess.run(launch(desk.binary,*args),cwd=desk.directory,text=True,capture_output=True,timeout=15)
+    old=run()
+    assert old.returncode and 'activation version' in old.stderr and '--hirsel-install' in old.stderr,old
+    install=run('--hirsel-install')
     assert install.returncode and 'Unsettled' in install.stderr and '/main/charge hold=cut fate=none count=1' in install.stderr,install
     assert len(desk.fixture.observe('psp','select seq from calls'))==1
-    accepted=launch('--hirsel-install','--hirsel-held=release')
+    accepted=run('--hirsel-install','--hirsel-held=release')
     assert accepted.returncode==0,accepted
     desk.start()
     end=until(lambda:desk.inspect(41),lambda v:v['status']['tag']=='Completed')

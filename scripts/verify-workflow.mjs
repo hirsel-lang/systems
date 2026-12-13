@@ -6,7 +6,7 @@ import {load} from '../build/workflow/index.js'
 const wasm = await readFile(new URL('../build/workflow/compute.wasm', import.meta.url))
 assert.deepEqual(wasm, await readFile(new URL('../build/workflow.wasm', import.meta.url)))
 assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(wasm)), [])
-const {call: {browser}} = await load(wasm)
+const {call: {modules: {browser: {entries: browser}}}} = await load(wasm)
 const limits = {bytes: 8388608n, steps: 100000000n}
 const called = new Set()
 const checkpoints = new Map()

@@ -130,7 +130,7 @@ def run(root, binary, scenario):
         if scenario == 'settle':
             with tempfile.TemporaryDirectory(dir=root) as other:
                 (Path(other) / 'buyer.key').write_bytes(os.urandom(16))
-                attempt = subprocess.run([binary, 'buyer', 'submit', '99', '1000', '30', str(expiry)],
+                attempt = subprocess.run([*m.launch, 'buyer', 'submit', '99', '1000', '30', str(expiry)],
                                          cwd=other, env=m.env, capture_output=True, timeout=10)
                 assert attempt.returncode != 0, 'unprovisioned buyer admitted'
         versions = {}
@@ -210,7 +210,7 @@ def run(root, binary, scenario):
     finally:
         cuts.clear()
         m.close()
-    audit = subprocess.run([binary,'audit'], cwd=root, env=m.env, capture_output=True, text=True, timeout=30)
+    audit = subprocess.run([*m.launch,'audit'], cwd=root, env=m.env, capture_output=True, text=True, timeout=30)
     assert audit.returncode == 0, audit.stderr
     assert int(json.loads(audit.stderr)) == (3 if scenario == 'settle' else 0)
     print(f'{scenario}: six synchronized follower positions, {json.loads(audit.stderr)} journal postings, 90000 units', flush=True)

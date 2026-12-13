@@ -110,6 +110,8 @@ class Market:
     def __init__(self, root, binary, gate=lambda *args: True):
         self.root = root.resolve()
         self.binary = binary.resolve()
+        # The launcher supplies the image's declared host services and supervises it.
+        self.launch = [os.environ.get('HIRSEL', 'hirsel'), 'launcher', 'run', str(self.binary), '--']
         self.gate = gate
         self.children = {}
         self.fronts = []
@@ -132,7 +134,7 @@ class Market:
         dir_ = self.root / name
         log = dir_ / 'service.log'
         with log.open('ab') as output:
-            p = subprocess.Popen([self.binary, name], cwd=dir_, env=self.env,
+            p = subprocess.Popen([*self.launch, name], cwd=dir_, env=self.env,
                                  stdout=output, stderr=output)
         self.children[name] = p
         until = time.monotonic() + 12
@@ -149,13 +151,16 @@ class Market:
     def stop_writer(self, name, crash=False):
         p = self.children[name]
         if p.poll() is None:
-            comm = subprocess.check_output(['ps', '-o', 'comm=', '-p', str(p.pid)], text=True).strip()
-            if comm != self.binary.name[:15] or Path(f'/proc/{p.pid}/exe').resolve() != self.binary:
-                raise RuntimeError(f'unexpected process for {name}: {comm}')
-            p.send_signal(signal.SIGKILL if crash else signal.SIGTERM)
+            # Signal the image the launcher started, never a process found any other way.
+            images = [int(pid) for pid in subprocess.run(['ps', '-o', 'pid=', '--ppid', str(p.pid)],
+                      capture_output=True, text=True).stdout.split()
+                      if Path(f'/proc/{pid}/exe').resolve() == self.binary]
+            if len(images) != 1:
+                raise RuntimeError(f'unexpected processes for {name}: {images}')
+            os.kill(images[0], signal.SIGKILL if crash else signal.SIGTERM)
         code = p.wait(timeout=10)
         del self.children[name]
-        if code != (-signal.SIGKILL if crash else 0):
+        if code != (128 + signal.SIGKILL if crash else 0):
             raise RuntimeError(f'{name} exit {code}: {(self.root/name/"service.log").read_text()[-2000:]}')
 
     def close(self):
@@ -172,7 +177,7 @@ class Market:
             raise RuntimeError('\n'.join(errors))
 
     def buyer(self, *args):
-        p = subprocess.run([self.binary, 'buyer', *map(str,args)], cwd=self.root / 'checkout',
+        p = subprocess.run([*self.launch, 'buyer', *map(str,args)], cwd=self.root / 'checkout',
                            env=self.env, capture_output=True, text=True, timeout=10)
         if p.returncode:
             raise RuntimeError(f'buyer {args}: exit {p.returncode}, {p.stderr}')

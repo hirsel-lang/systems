@@ -18,6 +18,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAMES = ('psp', 'warehouse', 'receipt_email', 'analytics', 'partner')
 
+def launch(binary, *args):
+    """The launcher supplies the image's declared host services and supervises it."""
+    return [os.environ.get('HIRSEL', 'hirsel'), 'launcher', 'run', str(binary), '--', *args]
+
+def signal_image(proc, binary, sig):
+    """Signal the image the launcher `proc` started, never a process found any other way."""
+    images = [int(pid) for pid in subprocess.run(['ps', '-o', 'pid=', '--ppid', str(proc.pid)],
+              capture_output=True, text=True).stdout.split()
+              if Path(f'/proc/{pid}/exe').resolve() == Path(binary).resolve()]
+    assert len(images) == 1, images
+    os.kill(images[0], sig)
+
+def exit_code(sig):
+    """The launcher's exit status after its image ends on `sig`."""
+    return 0 if sig == signal.SIGTERM else 128 + sig
+
 class Receivers:
     def __init__(self, directory, bearer, binary):
         self.backends = {}
@@ -59,7 +75,7 @@ class Receivers:
             token = secrets.token_hex(32)
             (data/'fixture-bearer').write_text(token)
             log = (data/'server.log').open('ab')
-            proc = subprocess.Popen([binary,'--fixture-receiver='+name],cwd=data,stdout=log,stderr=log)
+            proc = subprocess.Popen(launch(binary,'--fixture-receiver='+name),cwd=data,stdout=log,stderr=log)
             self.backends[name] = (port,token,proc,log)
             for _ in range(200):
                 if proc.poll() is not None:
@@ -116,9 +132,7 @@ class Receivers:
     def stop_backends(self):
         for _,_,p,log in self.backends.values():
             if p.poll() is None:
-                name=subprocess.check_output(['ps','-o','comm=','-p',str(p.pid)],text=True).strip()
-                assert name=='workflow-place' and Path(f'/proc/{p.pid}/exe').resolve()==self.binary
-                p.send_signal(signal.SIGTERM)
+                signal_image(p,self.binary,signal.SIGTERM)
                 assert p.wait(timeout=15)==0
             log.close()
 

@@ -189,7 +189,13 @@ fn caller(
     let Bind(key) = view g else {
         return Error(Rejected)
     }
-    if list.len(key) < 16 || supplied != key {
+    // The wire credential carries the operator key as a Bearer token of hex digits.
+    let n = list.len(supplied)
+    if list.len(key) < 16 || n < 7 || list.slice(supplied, 0, 7) != b"Bearer " {
+        return Error(Rejected)
+    }
+    let mut presented: Bytes = list.new()
+    if !std.hex.decode(mut presented, list.slice(supplied, 7, n)) || presented != key {
         return Error(Rejected)
     }
     Ok(Named(runner.BoundCaller(
