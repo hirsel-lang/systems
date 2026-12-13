@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/payment_ledger_place",
     version: "1.0.0",
-    min_hirsel: "0.5.2",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [
         ("place.hirsel", "main"),
@@ -26,10 +26,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/coordination",
                 major: 1,
-                root: "sha256:71f5d443af215d30749ab8fe778f3621b6af2f384512e2d356b0751d123a3b2e",
+                root: "sha256:c641290fb3f59f29d58879ea6303873499438d8d5603b8b8e7b2a9bda13c09c9",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3",
                     reference: None,
                     dir: Some("coordination"),
                 ),
@@ -41,10 +41,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/effect",
                 major: 1,
-                root: "sha256:1d00f629bcbf3ac857fd15fb4c4e1ddb56fc710ad689197a86174e712b98e908",
+                root: "sha256:2cfe6c89a5d2af698c8f062b6697f9280c1bb7464bc9c2dfaf38b3cab164d08a",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3",
                     reference: None,
                     dir: Some("effect"),
                 ),
@@ -56,17 +56,16 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/inbox",
                 major: 1,
-                root: "sha256:8e8ca70905244b3983a9e50b4f581e1ad1c552183cc7cdb723432599e71b3f52",
+                root: "sha256:cc71b30c49cb3af209a7627679fc2a126b3bbb9fb04fa3b063f47fefc5cdab96",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1",
+                    rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3",
                     reference: None,
                     dir: Some("inbox"),
                 ),
                 authority: [],
             ),
         ),
-        ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),

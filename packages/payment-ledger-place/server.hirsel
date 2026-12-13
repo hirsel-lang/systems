@@ -253,14 +253,14 @@ fn mint_merchant(
     _tables: Tables,
     _input: (),
 ) -> Result[MerchantGrant, Capacity] {
-    Ok(MerchantGrant(jwt: jwtbind.share_public(seed.jwt), identity: clone(seed.identity)))
+    Ok(MerchantGrant(jwt: runner.jwtbind.share_public(seed.jwt), identity: clone(seed.identity)))
 }
 
 fn jwt_caller(
     g: MerchantGrant,
     supplied: Bytes,
 ) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
-    jwtbind.bind_public(g.jwt, supplied)
+    runner.jwtbind.bind_public(g.jwt, supplied)
 }
 
 fn run_merchant(
@@ -279,8 +279,8 @@ fn run_merchant(
     let audience = result.unwrap(string.from_utf8(clone(identity)))
     let mut keys = string.new()
     std.file.read_string_bounded(dir, mut keys, "public.jwks", 16384) ?=> |_| Exit(status: 2)
-    let authority = jwtbind.static_verifier(
-        jwtbind.issuer_defaults("payment-ledger", take audience, 9, std.jwt.allow(EdDsa)),
+    let authority = runner.jwtbind.static_verifier(
+        runner.jwtbind.issuer_defaults("payment-ledger", take audience, 9, std.jwt.allow(EdDsa)),
         keys,
         clock,
     )
@@ -306,7 +306,7 @@ fn run_merchant(
                         call: None,
                         claim: Some(runner.Mint(
                             seed: MerchantGrant(
-                                jwt: jwtbind.public_grant(authority),
+                                jwt: runner.jwtbind.public_grant(authority),
                                 identity: clone(identity),
                             ),
                             mint: mint_merchant,
@@ -315,7 +315,7 @@ fn run_merchant(
                         )),
                         bind: Some(runner.Mint(
                             seed: MerchantGrant(
-                                jwt: jwtbind.public_grant(authority),
+                                jwt: runner.jwtbind.public_grant(authority),
                                 identity: clone(identity),
                             ),
                             mint: mint_merchant,

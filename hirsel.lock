@@ -12,7 +12,7 @@ pkg_v1.Lock(
         ("hirsel.ai/aws_sigv4@1", LockRow(
             kind: Published(
                 version: "1.0.2",
-                root: "sha256:7bd7f2debcc7faa89cef24112518d6db5ff129a55c03c8b97c47d0c1b2d75ffa",
+                root: "sha256:4e79542b4c45da24971c688e4890801366a44d995a2105aec1bcfbdbf49a6e91",
                 source: Via("hirsel.ai/s3@1"),
             ),
             edges: ["std@1"],
@@ -20,7 +20,7 @@ pkg_v1.Lock(
         ("hirsel.ai/bitpack@1", LockRow(
             kind: Published(
                 version: "1.0.1",
-                root: "sha256:7769b6fbfc53a268f4d10aae89e7ba9e9e9b755396f04efecba3a11bf44be662",
+                root: "sha256:3892b8b313ed76b5baf34c376a9041c0958f5a094ad3b36b5fb267cd47a324a2",
                 source: Via("hirsel.ai/h3@1"),
             ),
             edges: ["std@1"],
@@ -28,31 +28,31 @@ pkg_v1.Lock(
         ("hirsel.ai/coordination@1", LockRow(
             kind: Published(
                 version: "1.0.3",
-                root: "sha256:71f5d443af215d30749ab8fe778f3621b6af2f384512e2d356b0751d123a3b2e",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1", dir: Some("coordination")),
+                root: "sha256:c641290fb3f59f29d58879ea6303873499438d8d5603b8b8e7b2a9bda13c09c9",
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3", dir: Some("coordination")),
             ),
-            edges: ["hirsel.ai/effect@1", "hirsel.ai/inbox@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"],
+            edges: ["hirsel.ai/effect@1", "hirsel.ai/inbox@1", "reservation@1", "runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/effect@1", LockRow(
             kind: Published(
                 version: "1.0.3",
-                root: "sha256:1d00f629bcbf3ac857fd15fb4c4e1ddb56fc710ad689197a86174e712b98e908",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1", dir: Some("effect")),
+                root: "sha256:2cfe6c89a5d2af698c8f062b6697f9280c1bb7464bc9c2dfaf38b3cab164d08a",
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3", dir: Some("effect")),
             ),
             edges: ["runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/h2@4", LockRow(
             kind: Published(
                 version: "4.2.5",
-                root: "sha256:21bc708731538d17c28565f91709fdab4a7c1605882c54570b75a4060e314fdd",
+                root: "sha256:2db8ee325840b892f924b1d4414f66aa4136f1aa395ee43c6c11f89153509934",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/http_wire@1", "std@1"],
         )),
         ("hirsel.ai/h3@1", LockRow(
             kind: Published(
-                version: "1.0.6",
-                root: "sha256:af36428ca241fb229b4a1c4a6c789bb7caeffd67f7f09f89b305b46dffa6bd45",
+                version: "1.0.7",
+                root: "sha256:c51f854e603b762252c7fd95592d8181977325fd5f77889f96c4d3e85cec66e1",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/http_wire@1", "hirsel.ai/quic@1", "std@1"],
@@ -60,7 +60,7 @@ pkg_v1.Lock(
         ("hirsel.ai/http_wire@1", LockRow(
             kind: Published(
                 version: "1.0.0",
-                root: "sha256:f6c36cb676d1c0fd43591fc7a29108259e1e6927be3fe3b3fe9a830de43156fe",
+                root: "sha256:27b50779c8c29356e181ad30a68db6dc2cf6327689dccc3c1a4ce9db5ef57e27",
                 source: Via("hirsel.ai/h2@4"),
             ),
             edges: [],
@@ -68,8 +68,8 @@ pkg_v1.Lock(
         ("hirsel.ai/inbox@1", LockRow(
             kind: Published(
                 version: "1.0.3",
-                root: "sha256:8e8ca70905244b3983a9e50b4f581e1ad1c552183cc7cdb723432599e71b3f52",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "3cc5aae3b91065fcd628b77f94d4ad11b9bd1fd1", dir: Some("inbox")),
+                root: "sha256:cc71b30c49cb3af209a7627679fc2a126b3bbb9fb04fa3b063f47fefc5cdab96",
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "855b2e77ad98c5d573a89678b483e080e9cf46e3", dir: Some("inbox")),
             ),
             edges: ["hirsel.ai/effect@1", "runner@1", "std@1", "store@1"],
         )),
@@ -85,12 +85,12 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "packages/payment-ledger-place",
             ),
-            edges: ["hirsel.ai/coordination@1", "hirsel.ai/effect@1", "hirsel.ai/inbox@1", "hirsel.ai/payment_ledger_core@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"],
+            edges: ["hirsel.ai/coordination@1", "hirsel.ai/effect@1", "hirsel.ai/inbox@1", "hirsel.ai/payment_ledger_core@1", "reservation@1", "runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
-                version: "1.3.2",
-                root: "sha256:f09e01f44764d370a526c128311e93469e14fe4c183ca5af88ab2ebc83f53084",
+                version: "1.3.3",
+                root: "sha256:7d9e7e6275c248d6b992cebb97e9bc21a2e22a8bca4372604dc962454c5716a9",
                 source: Via("hirsel.ai/h3@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "std@1"],
@@ -98,7 +98,7 @@ pkg_v1.Lock(
         ("hirsel.ai/s3@1", LockRow(
             kind: Published(
                 version: "1.7.1",
-                root: "sha256:fd0a6b0fd6f66086d18f5b023f518642077c882a6ab86e58f63fb94efd1d819f",
+                root: "sha256:76a88a9ef0232c3bb67671db784801be82c38adf06dc1473d2348a46a90b0ddd",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
@@ -116,10 +116,6 @@ pkg_v1.Lock(
                 dir: "packages/workflow-engine-place",
             ),
             edges: ["hirsel.ai/coordination@1", "hirsel.ai/effect@1", "hirsel.ai/inbox@1", "hirsel.ai/workflow_engine_core@1", "reservation@1", "runner@1", "std@1", "store@1"],
-        )),
-        ("jwtbind@1", LockRow(
-            kind: Toolchain,
-            edges: ["runner@1", "std@1", "store@1"],
         )),
         ("reservation@1", LockRow(
             kind: Toolchain,
