@@ -1,7 +1,7 @@
 // The compute ABI carries arbitrary-length state as SEM-10 bytes.
 fn pack(w: world.World) -> Bytes {
     let mut b: Bytes = list.new()
-    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[world.World]), w, mut b))
+    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[world.World]), mut b, w))
     take b
 }
 

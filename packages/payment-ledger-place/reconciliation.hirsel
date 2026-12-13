@@ -70,7 +70,7 @@ fn merchant_cut(db: store.Db, h: Tables) -> Result[MerchantCut, store.Error] wai
     while let Some((_, take receipt)) = store.next(reader, mut entries)? {
         let mut key: Bytes = list.new()
         std.codec.encode((std.codec.of() : std.codec.Codec[reservation.ReservationId]),
-            receipt.terms.id, mut key) ?=> |_| Limit(Key)
+            mut key, receipt.terms.id) ?=> |_| Limit(Key)
         let Some(row) = map.get(rows, key) else {
             return Error(Foreign)
         }

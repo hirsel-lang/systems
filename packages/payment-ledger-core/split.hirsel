@@ -17,7 +17,7 @@ pub type Order: codec {
 
 pub fn participant(index: u32) -> Bytes {
     let mut name = string.from("M")
-    string.push_u64(mut name, int.widen(index))
+    string.push(mut name, "\((int.widen(index) : u64))")
     string.into_bytes(take name)
 }
 

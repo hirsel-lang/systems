@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/workflow_engine_place",
     version: "1.0.0",
+    min_hirsel: "0.5.2",
     charge: ChargeV1,
     sources: [("place.hirsel", "main"), ("server.hirsel", "main"), ("worker.hirsel", "main"), ("receiver.hirsel", "receiver")],
     dependencies: [
@@ -8,10 +9,7 @@ pkg_v1.Package(
             path: "../workflow-engine-core", authority: [])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
-        ("effect", Toolchain(package: "effect", major: 1, authority: [])),
-        ("inbox", Toolchain(package: "inbox", major: 1, authority: [])),
         ("reservation", Toolchain(package: "reservation", major: 1, authority: [])),
-        ("coordination", Toolchain(package: "coordination", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
     build: Some(Build(root_limit: Some(1610612736))),

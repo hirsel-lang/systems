@@ -83,7 +83,7 @@ fn deliver(g: CheckoutGrant, _caller: runner.Caller, take job: coordination.deli
         limits))
     let client = std.http_client.handle(pool)
     let mut base = string.from("https://127.0.0.1:")
-    string.push_u64(mut base, 17801 + (int.widen(shard) : u64))
+    string.push(mut base, "\(17801 + (int.widen(shard) : u64))")
     let mut resolver = effect.place.resolver(routes.clock, 4000)
     let credential = view routes.tokens[int.widen(shard)]
     effect.place.grant(mut resolver, clone(job.target), result.unwrap(std.http_client.endpoint(

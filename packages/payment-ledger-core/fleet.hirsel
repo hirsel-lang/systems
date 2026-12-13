@@ -11,7 +11,7 @@ pub fn membership() -> Membership {
         let pin = fleet_kernel.roster.Pin(a: node, b: 0, c: 0, d: 1)
         let listen = fleet_kernel.roster.Listen(ip: Ip4(0x7f000001u32), port: int.narrow(17701u64 +
             node))
-        let _ = result.unwrap(fleet_kernel.roster.enroll(mut members, node, pin, listen))
+        let _ = result.unwrap(fleet_kernel.roster.enroll(mut members, 3u64, node, pin, listen, None, None, None))
         let _ = result.unwrap(fleet_kernel.roster.join(mut members, node, 1, pin))
         fleet_kernel.advisory.set_heartbeat(mut routes, node, 1)
     }

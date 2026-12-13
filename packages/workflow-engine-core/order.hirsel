@@ -38,20 +38,20 @@ pub fn matches(t: Terms, key: Bytes, proof: Charge) -> bool {
 
 pub fn encode[A: codec](a: A) -> Bytes {
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[A]), a, mut raw))
+    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[A]), mut raw, a))
     take raw
 }
 
 pub fn fingerprint(t: Terms, identity: Bytes) -> Bytes {
     let mut body: Bytes = list.new()
-    std.codec.put_u64(list.len(identity), mut body)
+    std.codec.put_u64(mut body, list.len(identity))
     list.append(mut body, identity)
-    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        Terms]))), mut body)
-    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        Observation]))), mut body)
-    std.codec.put_u64(result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
-        ()]))), mut body)
+    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        Terms]))))
+    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        Observation]))))
+    std.codec.put_u64(mut body, result.unwrap(std.codec.schema_fingerprint((std.codec.of() : std.codec.Codec[
+        ()]))))
     list.append(mut body, encode(t))
     let mut h = std.sha256.start()
     std.sha256.add_byte(mut h, 0u8)

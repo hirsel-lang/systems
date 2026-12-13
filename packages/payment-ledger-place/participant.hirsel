@@ -92,7 +92,7 @@ fn receive(mut tx: store.Tx, h: Tables, proof: inbox.Verified,
         store.put(mut t, p.holds, row.terms.resource_key, a)?
         let mut key: Bytes = list.new()
         std.codec.encode((std.codec.of() : std.codec.Codec[reservation.ReservationId]),
-            row.terms.id, mut key) ?=> |_| Limit(Key)
+            mut key, row.terms.id) ?=> |_| Limit(Key)
         store.put(mut t, p.evidence, key, row)?
         if r.outcome == Posted {
             let _ = store.put_next(mut t, p.journal, r)?

@@ -197,7 +197,7 @@ fn run_checkout(dir: Dir, net: Net, clock: Clock, random: Random, tasks: Tasks, 
     let mut tokens: List[Secret] = list.new()
     for i in 0u64 .. 6u64 {
         let mut file = string.from("token-M")
-        string.push_u64(mut file, i)
+        string.push(mut file, "\(i)")
         let token = std.file.read_bounded(dir, file, 8192) ?=> |_| Exit(status: 2)
         list.push(mut tokens, secret.seal(take token, "tls_send(127.0.0.1)") ?=> |_| Exit(
             status: 2))
