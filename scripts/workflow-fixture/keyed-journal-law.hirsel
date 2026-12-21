@@ -16,8 +16,11 @@ fn workflow_keyed_resend_boundaries(d: Dir, r: Random, tasks: Tasks) -> Result[(
     if let Unstarted = law_control(mut law, first, Enter(clone(retry))) {} else {
         fail("resend of missing journal row")
     }
-    if let Ready = law_control(mut law, first, Enter(keyed_request(0, 41u64, callback,
-        First))) {} else {
+    if let Ready = law_control(
+        mut law,
+        first,
+        Enter(keyed_request(0, 41u64, callback, First)),
+    ) {} else {
         fail("first send never admitted")
     }
     if let Doubt = law_control(mut law, first, Enter(clone(retry))) {} else {
