@@ -1,0 +1,198 @@
+type Header {
+    name: String,
+    value: String
+}
+
+type Request {
+    method: String,
+    path: String,
+    headers: List[Header],
+    body: Bytes
+}
+
+type Reply {
+    status: u16,
+    body: String
+}
+
+fn header(r: Request, name: String) -> String {
+    for h in r.headers {
+        if std.http1.equal_ascii(string.as_bytes(h.name), string.as_bytes(name)) {
+            return clone(h.value)
+        }
+    }
+    ""
+}
+
+fn utf8(b: Bytes, from: u64, to: u64) -> Result[String, String] {
+    Ok(string.from_utf8(clone(list.slice(b, from, to))) ?=> |_| "request is not UTF-8")
+}
+
+fn read_request(mut reader: ReadHalf, until: Until) -> Result[Request, String] waits {
+    let mut input: Bytes = list.with_capacity(std.http1.HEAD_MAX)
+    let mut head = std.http1.head()
+    let mut cursor = std.http1.cursor()
+    loop {
+        let n = host.recv_bounded(
+            mut reader,
+            mut input,
+            std.http1.HEAD_MAX - list.len(input),
+            until,
+        )
+            ?=> |_| "request read failed"
+        if n == 0 {
+            return Error("incomplete request")
+        }
+        match std.http1.resume(input, mut head, mut cursor) {
+            Complete => break,
+            Partial => continue,
+            _ => return Error("bad request"),
+        }
+    }
+    let mut headers: List[Header] = list.new()
+    let mut length = 0u64
+    for i in 0u64 .. head.count {
+        let f = head.fields[i]
+        let name = utf8(input, f.name.start, f.name.end)?
+        let value = utf8(input, f.value.start, f.value.end)?
+        if std.http1.equal_ascii(string.as_bytes(name), b"content-length") {
+            length = int.parse_decimal_span(input, f.value.start, f.value.end, 16777216)
+                ?=> |_| "bad length"
+        }
+        list.push(mut headers, Header(name: take name, value: take value))
+    }
+    let end = head.end + length
+    if list.len(input) > end
+        || (std.net.read_exact_to(mut reader, mut input, end, until) ?=> |_| "body read failed")
+            != Complete {
+        return Error("bad body")
+    }
+    Ok(Request(
+        method: utf8(input, head.method.start, head.method.end)?,
+        path: utf8(input, head.target.start, head.target.end)?,
+        headers: take headers,
+        body: clone(list.slice(input, head.end, end)),
+    ))
+}
+
+fn reason(status: u16) -> String {
+    match status {
+        200 => "OK",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+fn respond(
+    mut writer: WriteHalf,
+    status: u16,
+    body: String,
+    until: Until,
+) -> Result[(), String] waits {
+    let head = "HTTP/1.1 \(status) \(reason(status))\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(string.byte_len(body))\r\n\r\n"
+    std.net.send_all(mut writer, string.as_bytes(head), string.as_bytes(body), until)
+        ?=> |_| "reply not sent"
+    Ok(())
+}
+
+fn head_end(b: Bytes) -> Option[u64] {
+    let n = list.len(b)
+    if n < 4 {
+        return None
+    }
+    for i in 0u64 .. n - 3 {
+        if b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10 {
+            return Some(i + 4)
+        }
+    }
+    None
+}
+
+// One request on a fresh plain connection. Err when the peer closes without a reply.
+fn exchange(
+    n: Net,
+    clock: Clock,
+    port: u16,
+    method: String,
+    target: String,
+    headers: List[Header],
+    body: Bytes,
+    ms: u64,
+) -> Result[Reply, String] waits {
+    let until = after_ms(clock, ms)
+    let socket = host.connect(n, std.net.localhost(port), until) ?=> |_| "cannot connect to \(port)"
+    let (take r, take w) = net.split(take socket)
+    let mut reader = take r
+    let mut writer = take w
+    let mut head = "\(method) \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\nContent-Length: \(list.len(body))\r\n"
+    for h in headers {
+        if !std.http1.equal_ascii(string.as_bytes(h.name), b"content-length")
+            && !std.http1.equal_ascii(string.as_bytes(h.name), b"connection")
+            && !std.http1.equal_ascii(string.as_bytes(h.name), b"host") {
+            string.push(mut head, "\(h.name): \(h.value)\r\n")
+        }
+    }
+    string.push(mut head, "\r\n")
+    std.net.send_all(mut writer, string.as_bytes(head), body, until)
+        ?=> |_| "request to \(port) not sent"
+    let mut input: Bytes = list.with_capacity(65536)
+    let mut end: Option[u64] = None
+    while option.is_none(end) {
+        let n = host.recv_bounded(mut reader, mut input, 65536, until)
+            ?=> |_| "no reply from \(port)"
+        if n == 0 {
+            return Error("\(port) closed without a reply")
+        }
+        end = head_end(input)
+    }
+    let start = option.unwrap(end)
+    let text = utf8(input, 0, start)?
+    if string.byte_len(text) < 12 {
+        return Error("bad status line from \(port)")
+    }
+    let status: u16 = int.parse(utf8(input, 9, 12)?) ?=> |_| "bad status from \(port)"
+    let mut length: Option[u64] = None
+    let mut at = 0u64
+    while let Some((line, next)) = std.string.next_line(text, at) {
+        at = next
+        if let Some((name, value)) = std.string.split_once(line, ":") {
+            if std.http1.equal_ascii(string.as_bytes(name), b"content-length") {
+                let digits = std.string.trim_ascii(value)
+                let parsed: Result[u64, ParseError] = int.parse(digits)
+                length = Some(parsed ?=> |_| "bad length from \(port)")
+            }
+        }
+    }
+    match length {
+        Some(n) => {
+            if (
+                std.net.read_exact_to(mut reader, mut input, start + n, until)
+                    ?=> |_| "short reply from \(port)"
+            )
+                != Complete {
+                return Error("short reply from \(port)")
+            }
+            list.truncate(mut input, start + n)
+        },
+        None => {
+            while (
+                host.recv_bounded(mut reader, mut input, 65536, until)
+                    ?=> |_| "reply from \(port) cut"
+            )
+                != 0 {}
+        },
+    }
+    Ok(Reply(status: status, body: utf8(input, start, list.len(input))?))
+}
+
+fn json_headers(bearer: String, key: String) -> List[Header] {
+    [
+        Header(name: "Content-Type", value: "application/json"),
+        Header(name: "Authorization", value: "Bearer \(bearer)"),
+        Header(name: "Idempotency-Key", value: clone(key)),
+    ]
+}

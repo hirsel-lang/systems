@@ -1,0 +1,181 @@
+@test
+fn market_settle(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, marketplace(context(root, x, net, clock, random, tasks, "settle")?, "settle"))
+}
+
+@test
+fn market_refusal(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, marketplace(context(root, x, net, clock, random, tasks, "refusal")?, "refusal"))
+}
+
+@test
+fn market_deadline(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, marketplace(context(root, x, net, clock, random, tasks, "deadline")?, "deadline"))
+}
+
+@test
+fn workflow_crash(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "crash")?, "crash"))
+}
+
+@test
+fn workflow_stale(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "stale")?, "stale"))
+}
+
+@test
+fn workflow_burst(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "burst")?, "burst"))
+}
+
+@test
+fn workflow_drift(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "drift")?, "drift"))
+}
+
+@test
+fn workflow_reconcile(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "reconcile")?, "reconcile"))
+}
+
+@test
+fn workflow_coalesce(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "coalesce")?, "coalesce"))
+}
+
+@test
+fn workflow_ownership(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "ownership")?, "ownership"))
+}
+
+@test
+fn workflow_drain(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "drain")?, "drain"))
+}
+
+@test
+fn workflow_unsent(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "unsent")?, "unsent"))
+}
+
+@test
+fn workflow_resend(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "resend")?, "resend"))
+}
+
+@test
+fn workflow_revision(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    out: Stderr,
+) -> Result[(), String] waits {
+    report(out, workflow(context(root, x, net, clock, random, tasks, "revision")?, "revision"))
+}

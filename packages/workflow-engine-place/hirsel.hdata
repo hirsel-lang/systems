@@ -80,7 +80,7 @@ pkg_v1.Package(
             Stderr,
             Telemetry,
             Net(Tls(
-                "127.0.0.1 17742-17742 Roots=sha256:ced03e1f59389ddf29e2955cf21ee1e893908086bf2662197a625184b2737fda",
+                "127.0.0.1 17742-17742 Roots=sha256:2a18490515c971dc15a99b7d09e83e5ea01b7fc84b34c969974e31bde3e62fef",
             )),
             Net(Resolve("127.0.0.1")),
             Net(Connect(cidr: "127.0.0.1/32", first_port: 17742, last_port: 17742)),

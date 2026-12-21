@@ -1,0 +1,451 @@
+// The workflow fixture's receivers: five workflow-place backends in receiver mode on
+// 17743..17747 behind one TLS front on 17742. The front injects the scenario's faults and
+// records the traffic it saw in the hub's tables.
+fn names() -> List[String] {
+    ["psp", "warehouse", "receipt_email", "analytics", "partner"]
+}
+
+const CA_SEED: u64 = 0x776f726b666c6f77
+
+const CA_SHA256: String = "2a18490515c971dc15a99b7d09e83e5ea01b7fc84b34c969974e31bde3e62fef"
+
+type Backend: send {
+    name: String,
+    port: u16,
+    token: String
+}
+
+type Station: send {
+    hub: Hub,
+    net: Net,
+    clock: Clock,
+    backends: List[Backend]
+}
+
+type Fixture {
+    hub: Hub,
+    keeper: Task[()],
+    front: Option[Task[()]],
+    station: Station,
+    backends: List[Service]
+}
+
+type FixtureFront: send {
+    listener: Listener,
+    server: std.https.Server,
+    station: Station,
+    tasks: Tasks,
+    bearer: String
+}
+
+type Receipt: send {
+    socket: Socket,
+    server: std.https.Server,
+    station: Station,
+    bearer: String
+}
+
+type Answer {
+    code: u16,
+    body: String
+}
+
+fn station(s: Station) -> Station {
+    Station(hub: share(s.hub), net: s.net, clock: s.clock, backends: clone(s.backends))
+}
+
+// The CA is the same on every run, so the desk's grant can pin its PEM digest.
+fn fixture_ca(c: Ctx) -> Result[std.https.RunCa, String] {
+    let start = option.unwrap(std.time.from_unix_ms(1767225600000))
+    let end = option.unwrap(std.time.from_unix_ms(2208988800000))
+    Ok(
+        std.https.run_ca(provide.random(CA_SEED), "Workflow loopback fixture CA", start, end)
+            ?=> |_| "cannot make the fixture CA",
+    )
+}
+
+fn certificates(c: Ctx) -> Result[std.https.Server, String] waits {
+    let mut ca = fixture_ca(c)?
+    let mut pem: Bytes = list.new()
+    std.https.push_roots(mut pem, ca)
+    let digest = std.digest.sha256_hex(pem)
+    check(
+        digest
+            == CA_SHA256, "fixture CA digest \(digest) differs from the desk's pinned Roots \(CA_SHA256)",
+    )?
+    put(c, "desk/fixture-ca.pem", pem)?
+    let identity = std.https.issue(mut ca, c.random, "localhost", [Address(V4(127, 0, 0, 1))])
+        ?=> |_| "cannot issue the receiver certificate"
+    let Some(take server) = std.https.server([take identity]) else {
+        return Error("cannot make the receiver front")
+    }
+    Ok(take server)
+}
+
+fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
+    let server = certificates(c)?
+    let (
+        take hub,
+        take keeper,
+    ) = start_hub(c.tasks, c.clock, ["open_charge", "open_warehouse", "open_partner"])
+    let mut f = Fixture(
+        hub: share(hub),
+        keeper: take keeper,
+        front: None,
+        station: Station(hub: take hub, net: c.net, clock: c.clock, backends: list.new()),
+        backends: list.new(),
+    )
+    let all = names()
+    for k in 0u64 .. list.len(all) {
+        let name = all[k]
+        let port: u16 = int.narrow(17743 + k)
+        let dir = "receivers/\(name)"
+        mkdir(c, dir)?
+        let token = hex(random_bytes(c.random, 32))
+        put(c, "\(dir)/fixture-bearer", string.as_bytes(token))?
+        let log = "\(dir)/server.log"
+        let mut s = spawn(
+            c,
+            name,
+            launcher(image(c, "workflow-place"), ["--fixture-receiver=\(name)"]),
+            [],
+            dir,
+            log,
+        )?
+        let up = await_port(c, mut s, port, 25, log)
+        list.push(mut f.backends, take s)
+        if let Error(why) = up {
+            let reason = clone(why)
+            let _ = close_fixture(c, take f)
+            return Error(take reason)
+        }
+        list.push(mut f.station.backends, Backend(name: clone(name), port: port, token: take token))
+    }
+    let (take listener, _) = match host.listen(c.net, std.net.localhost(17742), 64) {
+        Ok(take l) => take l,
+        Error(_) => {
+            let _ = close_fixture(c, take f)
+            return Error("cannot listen on 17742")
+        },
+    }
+    let job = FixtureFront(
+        listener: take listener,
+        server: take server,
+        station: station(f.station),
+        tasks: c.tasks,
+        bearer: "Bearer \(bearer)",
+    )
+    f.front = Some(task.spawn(c.tasks, bytes 67108864, take job, fixture_front))
+    Ok(take f)
+}
+
+fn close_fixture(c: Ctx, take f: Fixture) -> Result[(), String] waits {
+    for name in [
+        "drop_charge",
+        "open_partner",
+        "leave_barrier",
+        "open_charge",
+        "open_warehouse",
+        "stop",
+    ] {
+        set(f.hub, name)
+    }
+    let Fixture(
+        hub: take hub,
+        keeper: take keeper,
+        front: take front,
+        backends: take backends,
+        ..,
+    ) = take f
+    if let Some(take t) = take front {
+        let _ = task.join(take t)
+    }
+    let mut errors = ""
+    let mut running = take backends
+    while let Some(take s) = list.pop(mut running) {
+        if let Error(why) = stop(c, take s, false) {
+            string.push(mut errors, "\(why)\n")
+        }
+    }
+    tell(hub, Stop)
+    let _ = task.join(take keeper)
+    check(errors == "", errors)
+}
+
+fn fixture_front(take job: FixtureFront) waits {
+    let FixtureFront(
+        listener: take listener,
+        server: take server,
+        station: take st,
+        tasks: tasks,
+        bearer: take bearer,
+    ) = take job
+    let mut l = take listener
+    let mut conns: List[Task[()]] = list.new()
+    while !flag(st.hub, "stop") {
+        if let Ok((take socket, _)) = host.accept(mut l, after_ms(st.clock, 200)) {
+            let job = Receipt(
+                socket: take socket,
+                server: std.https.share(server),
+                station: station(st),
+                bearer: clone(bearer),
+            )
+            list.push(mut conns, task.spawn(tasks, bytes 8388608, take job, serve_receipt))
+        }
+    }
+    while let Some(take t) = list.pop(mut conns) {
+        let _ = task.join(take t)
+    }
+}
+
+fn serve_receipt(take job: Receipt) waits {
+    let Receipt(
+        socket: take socket,
+        server: take server,
+        station: take st,
+        bearer: take bearer,
+    ) = take job
+    let until = after_ms(st.clock, 60000)
+    let Ok((take r, take w)) = std.https.handshake(take socket, server, until) else {
+        return
+    }
+    let mut reader = take r
+    let mut writer = take w
+    let Ok(request) = read_request(mut reader, until) else {
+        return
+    }
+    if header(request, "Authorization") != bearer {
+        let _ = respond(mut writer, 403, "null", until)
+        return
+    }
+    let mut parts: List[String] = list.new()
+    let mut at = 0u64
+    while let Some((part, next)) = std.string.next_split(request.path, at, "/") {
+        list.push(mut parts, clone(part))
+        at = next
+    }
+    if list.len(parts) != 3 || (!list.contains(names(), parts[1]) && parts[1] != "fixture") {
+        let _ = respond(mut writer, 404, "null", until)
+        return
+    }
+    let Ok(raw) = string.from_utf8(clone(request.body)) else {
+        return
+    }
+    let answer = receive(st, parts[1], parts[2], header(request, "Idempotency-Key"), raw)
+    if answer.code != 0 {
+        let _ = respond(mut writer, answer.code, answer.body, until)
+    }
+}
+
+fn answer(code: u16, body: String) -> Answer {
+    Answer(code: code, body: string.from(body))
+}
+
+// A failed fixture invariant drops the connection and is reported by the scenario.
+fn violated(h: Hub, why: String) -> Answer waits {
+    push(h, "violations", why)
+    answer(0, "")
+}
+
+fn forward(st: Station, name: String, op: String, key: String, raw: String) -> Answer waits {
+    for b in st.backends {
+        if b.name == name {
+            let headers = json_headers(b.token, key)
+            return match exchange(
+                st.net,
+                st.clock,
+                b.port,
+                "POST", "/\(op)",
+                headers,
+                clone(string.as_bytes(raw)),
+                8000,
+            ) {
+                Ok(reply) => Answer(
+                    code: reply.status,
+                    body: match canon(reply.body) {
+                        Ok(take j) => take j,
+                        Error(_) => "null",
+                    },
+                ),
+                Error(why) => violated(st.hub, "\(name) \(op): \(why)"),
+            }
+        }
+    }
+    violated(st.hub, "no backend \(name)")
+}
+
+fn receive(st: Station, name: String, op: String, key: String, raw: String) -> Answer waits {
+    let h = share(st.hub)
+    let Ok(body) = canon(raw) else {
+        return violated(h, "\(name) \(op): body is not JSON")
+    }
+    if name == "fixture" && op == "finished" {
+        if at(body, "/Receipt") == "" {
+            return violated(h, "finished without a Receipt")
+        }
+        set(h, "finished")
+        let _ = wait(h, "leave_barrier", 25000)
+        return answer(200, "{}")
+    }
+    push(h, "calls/\(name)", "\(op)\t\(key)\t\(host.mono_ns(st.clock))\t\(body)")
+    if name == "psp" && op == "charge" && flag(h, "intercept_charge") {
+        set(h, "charge_intercepted")
+        let _ = wait(h, "drop_charge", 25000)
+        return answer(503, "null")
+    }
+    if name == "partner" {
+        let item = at(body, "/operation/Publish")
+        let first = text_at(item, "/version") == "1"
+        if op == "receive" && first && flag(h, "capture_v1") && claim(h, "captured") {
+            push(h, "delayed", "\(key)\t\(raw)")
+        }
+        let reply = publish(st, item, op, key, raw)
+        if op == "receive" && first {
+            let _ = wait(h, "open_partner", 25000)
+        }
+        return reply
+    }
+    if name == "warehouse" && op == "receive" && !wait(h, "open_warehouse", 25000) {
+        return answer(503, "null")
+    }
+    let mut business = ""
+    let mut receipt = ""
+    let mut lookup = false
+    if name == "psp" {
+        let t = at(body, "/terms")
+        business = "\(at(t, "/namespace"))|\(at(t, "/job"))"
+        let approved = unb64(text_at(t, "/token")) != b"decline"
+        let Ok(
+            r,
+        ) = canon(
+            "{\"terms\":\(t),\"key\":\(at(body, "/original")),\"approved\":\(approved)}",
+        ) else {
+            return violated(h, "psp receipt for \(body)")
+        }
+        receipt = r
+        lookup = op == "status"
+    } else {
+        let n = at(body, "/operation/Notify")
+        if unb64(text_at(n, "/target")) != string.as_bytes(name) {
+            return answer(409, "null")
+        }
+        business = "\(at(n, "/producer"))|\(at(n, "/message"))|\(at(n, "/target"))"
+        receipt = "{\"Delivered\":\(n)}"
+        lookup = op == "lookup"
+    }
+    if name == "analytics" && flag(h, "poison") && !lookup {
+        return answer(503, "{\"reason\":\"analytics is unavailable before application\"}")
+    }
+    if name == "receipt_email" && lookup && flag(h, "email_unreadable") {
+        unset(h, "email_unreadable")
+        return answer(503, "null")
+    }
+    let mut reply = forward(st, name, op, key, raw)
+    if reply.code == 0 {
+        return reply
+    }
+    if name == "psp" && lookup && reply.code == 200 {
+        let fault = pop(h, "faults")
+        if fault == "lost" {
+            return answer(503, "null")
+        }
+        if fault == "malformed" {
+            return answer(200, "{\"unexpected\":true}")
+        }
+        if fault == "amount" {
+            reply.body = replace_at(reply.body, "/terms/amount", "\"2401\"")
+        }
+        if fault == "key" {
+            reply.body = replace_at(reply.body, "/key", "\"ZGlmZmVyZW50\"")
+        }
+    }
+    if reply.code != 200 || lookup {
+        return reply
+    }
+    if reply.body != receipt {
+        return violated(h, "\(name) \(op): expected \(receipt), got \(reply.body)")
+    }
+    let _ = unique(h, "effects/\(name)", business)
+    if name == "receipt_email" && flag(h, "email_fault") {
+        unset(h, "email_fault")
+        set(h, "email_unreadable")
+        return answer(503, "null")
+    }
+    if name == "psp" {
+        tell(h, Enter)
+        set(h, "charge_committed")
+        let _ = wait(h, "open_charge", 25000)
+        tell(h, Leave)
+    }
+    Answer(code: 200, body: take receipt)
+}
+
+fn publish(st: Station, item: String, op: String, key: String, raw: String) -> Answer waits {
+    let reply = forward(st, "partner", op, key, raw)
+    if reply.code != 200 || op == "lookup" {
+        return reply
+    }
+    let stored = at(reply.body, "/Published")
+    let (Ok(requested), Ok(retained)) = (num(item, "/version"), num(stored, "/version")) else {
+        return violated(st.hub, "partner versions in \(item) and \(reply.body)")
+    }
+    let _ = sink(
+        st.hub, "\(at(item, "/writer"))|\(at(item, "/key"))",
+        int.narrow(requested),
+        int.narrow(retained),
+    )
+    reply
+}
+
+fn calls_of(h: Hub, name: String, op: String) -> List[String] waits {
+    let mut out: List[String] = list.new()
+    for row in rows(h, "calls/\(name)") {
+        if op == "" || column(row, 0) == op {
+            list.push(mut out, clone(row))
+        }
+    }
+    take out
+}
+
+fn ops_of(h: Hub, name: String) -> List[String] waits {
+    let mut out: List[String] = list.new()
+    for row in rows(h, "calls/\(name)") {
+        list.push(mut out, column(row, 0))
+    }
+    take out
+}
+
+fn sent(h: Hub, name: String, op: String) -> u64 waits {
+    list.len(calls_of(h, name, op))
+}
+
+fn distinct_sends(h: Hub, name: String, op: String) -> u64 waits {
+    let mut seen: List[String] = list.new()
+    for row in calls_of(h, name, op) {
+        let pair = "\(column(row, 1))\t\(column(row, 3))"
+        if !list.contains(seen, pair) {
+            list.push(mut seen, take pair)
+        }
+    }
+    list.len(seen)
+}
+
+fn effects(h: Hub, name: String) -> u64 waits {
+    list.len(rows(h, "effects/\(name)"))
+}
+
+fn sink_versions(h: Hub) -> List[String] waits {
+    let mut out: List[String] = list.new()
+    for row in rows(h, "sink") {
+        list.push(mut out, column(row, 1))
+    }
+    take out
+}
+
+fn violations(h: Hub) -> Result[(), String] waits {
+    let found = rows(h, "violations")
+    if list.len(found) == 0 {
+        return Ok(())
+    }
+    Error("fixture invariant failed: \(found[0])")
+}

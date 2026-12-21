@@ -1,0 +1,32 @@
+pkg_v1.Package(
+    name: "hirsel.ai/systems_harness",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [
+        ("common.hirsel", "main"),
+        ("http.hirsel", "main"),
+        ("hub.hirsel", "main"),
+        ("market.hirsel", "main"),
+        ("fixture.hirsel", "main"),
+        ("workflow.hirsel", "main"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "main")],
+        grants: [
+            Dir("build/harness"),
+            Exec(policy: "build/harness/exec.hdata", profiles: ["hirsel"]),
+            Clock,
+            Random,
+            Tasks,
+            Stderr,
+            Net(Listen(cidr: "127.0.0.1/32", first_port: 17742, last_port: 17742)),
+            Net(Listen(cidr: "127.0.0.1/32", first_port: 17801, last_port: 17806)),
+            Net(Connect(cidr: "127.0.0.1/32", first_port: 17700, last_port: 17707)),
+            Net(Connect(cidr: "127.0.0.1/32", first_port: 17741, last_port: 17747)),
+        ],
+        root_limit: Some(536870912),
+        runs: [],
+    )),
+)

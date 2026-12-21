@@ -1,0 +1,309 @@
+// One task owns every flag, waiter, counter and table a scenario shares with its fronts.
+type Cmd: send =
+    Set(String)
+    | Clear(String)
+    | Wait(String, Sender[bool])
+    | Flag(String, Sender[bool])
+    | Claim(String, Sender[bool])
+    | Push(String, String)
+    | Unique(String, String, Sender[bool])
+    | Pop(String, Sender[String])
+    | Rows(String, Sender[List[String]])
+    | Enter
+    | Leave
+    | Gauge(Sender[Gauged])
+    | Sink(String, u64, u64, Sender[String])
+    | Stop
+
+type Gauged: send {
+    outstanding: u64,
+    peak: u64
+}
+
+type Hub: send {
+    tx: Sender[Cmd],
+    clock: Clock
+}
+
+type Waiter {
+    name: String,
+    reply: Sender[bool]
+}
+
+type HubJob: send {
+    rx: Receiver[Cmd],
+    flags: List[String]
+}
+
+type State {
+    flags: List[String],
+    waiters: List[Waiter],
+    tables: Map[String, List[String]],
+    outstanding: u64,
+    peak: u64
+}
+
+fn start_hub(tasks: Tasks, clock: Clock, take initially: List[String]) -> (Hub, Task[()]) {
+    let (take tx, take rx) = channel.new::[Cmd](256)
+    let worker = task.spawn(
+        tasks,
+        bytes 16777216,
+        HubJob(rx: take rx, flags: take initially),
+        serve,
+    )
+    (Hub(tx: take tx, clock: clock), take worker)
+}
+
+fn share(h: Hub) -> Hub {
+    Hub(tx: channel.sender(h.tx), clock: h.clock)
+}
+
+fn has(flags: List[String], name: String) -> bool {
+    for f in flags {
+        if f == name {
+            return true
+        }
+    }
+    false
+}
+
+fn raise(mut s: State, name: String) waits {
+    if !has(s.flags, name) {
+        list.push(mut s.flags, string.from(name))
+    }
+    let mut kept: List[Waiter] = list.new()
+    while let Some(take w) = list.pop(mut s.waiters) {
+        if w.name == name {
+            let _ = channel.try_send(w.reply, true)
+        } else {
+            list.push(mut kept, take w)
+        }
+    }
+    s.waiters = take kept
+}
+
+fn table(mut s: State, name: String) -> List[String] {
+    match map.remove(mut s.tables, string.from(name)) {
+        Some(take rows) => take rows,
+        None => list.new(),
+    }
+}
+
+fn serve(take job: HubJob) waits {
+    let HubJob(rx: take rx, flags: take flags) = take job
+    let mut s = State(
+        flags: take flags,
+        waiters: list.new(),
+        tables: map.new(),
+        outstanding: 0,
+        peak: 0,
+    )
+    loop {
+        let Ok(take cmd) = channel.receive(rx) else {
+            return
+        }
+        match take cmd {
+            Set(take name) => raise(mut s, name),
+            Clear(take name) => {
+                let mut kept: List[String] = list.new()
+                for f in s.flags {
+                    if f != name {
+                        list.push(mut kept, clone(f))
+                    }
+                }
+                s.flags = take kept
+            },
+            Wait(take name, take reply) => {
+                if has(s.flags, name) {
+                    let _ = channel.try_send(reply, true)
+                } else {
+                    list.push(mut s.waiters, Waiter(name: take name, reply: take reply))
+                }
+            },
+            Flag(take name, take reply) => {
+                let _ = channel.try_send(reply, has(s.flags, name))
+            },
+            Claim(take name, take reply) => {
+                let first = !has(s.flags, name)
+                if first {
+                    list.push(mut s.flags, take name)
+                }
+                let _ = channel.try_send(reply, first)
+            },
+            Push(take name, take row) => {
+                let mut rows = table(mut s, name)
+                list.push(mut rows, take row)
+                map.insert(mut s.tables, take name, take rows)
+            },
+            Unique(take name, take row, take reply) => {
+                let mut rows = table(mut s, name)
+                let fresh = !has(rows, row)
+                if fresh {
+                    list.push(mut rows, take row)
+                }
+                map.insert(mut s.tables, take name, take rows)
+                let _ = channel.try_send(reply, fresh)
+            },
+            Pop(take name, take reply) => {
+                let mut rows = table(mut s, name)
+                let first = if list.len(rows) == 0 {
+                    ""
+                } else {
+                    list.remove(mut rows, 0)
+                }
+                map.insert(mut s.tables, take name, take rows)
+                let _ = channel.try_send(reply, take first)
+            },
+            Rows(take name, take reply) => {
+                let rows = match map.get(s.tables, name) {
+                    Some(r) => clone(r),
+                    None => list.new(),
+                }
+                let _ = channel.try_send(reply, take rows)
+            },
+            Enter => {
+                s.outstanding += 1
+                s.peak = order.max(s.peak, s.outstanding)
+            },
+            Leave => {
+                s.outstanding -= 1
+            },
+            Gauge(take reply) => {
+                let _ = channel.try_send(reply, Gauged(outstanding: s.outstanding, peak: s.peak))
+            },
+            Sink(take ident, requested, retained, take reply) => {
+                let mut rows = table(mut s, "sink")
+                let mut old: Option[u64] = None
+                let mut kept: List[String] = list.new()
+                for row in rows {
+                    if let Some((id, version)) = std.string.rsplit_once(row, "\t") {
+                        if id == ident {
+                            let parsed: Result[u64, ParseError] = int.parse(version)
+                            old = result.ok(parsed)
+                            continue
+                        }
+                    }
+                    list.push(mut kept, clone(row))
+                }
+                list.push(mut kept, "\(ident)\t\(retained)")
+                map.insert(mut s.tables, "sink", take kept)
+                let action = if requested < retained {
+                    "stale"
+                } else if old == Some(retained) {
+                    "replay"
+                } else {
+                    "applied"
+                }
+                let mut attempts = table(mut s, "attempts")
+                list.push(mut attempts, "\(requested)\t\(retained)\t\(action)")
+                map.insert(mut s.tables, "attempts", take attempts)
+                let _ = channel.try_send(reply, string.from(action))
+            },
+            Stop => return,
+        }
+    }
+}
+
+fn tell(h: Hub, take cmd: Cmd) waits {
+    let _ = channel.send(h.tx, take cmd)
+}
+
+fn set(h: Hub, name: String) waits {
+    tell(h, Set(string.from(name)))
+}
+
+fn unset(h: Hub, name: String) waits {
+    tell(h, Clear(string.from(name)))
+}
+
+// True when name is set within ms.
+fn wait(h: Hub, name: String, ms: u64) -> bool waits {
+    let (take tx, take rx) = channel.new::[bool](1)
+    tell(h, Wait(string.from(name), take tx))
+    match channel.receive_until(rx, after_ms(h.clock, ms)) {
+        Ok(v) => v,
+        Error(_) => false,
+    }
+}
+
+fn flag(h: Hub, name: String) -> bool waits {
+    let (take tx, take rx) = channel.new::[bool](1)
+    tell(h, Flag(string.from(name), take tx))
+    match channel.receive(rx) {
+        Ok(v) => v,
+        Error(_) => false,
+    }
+}
+
+// Sets name and reports whether this call was the one that set it.
+fn claim(h: Hub, name: String) -> bool waits {
+    let (take tx, take rx) = channel.new::[bool](1)
+    tell(h, Claim(string.from(name), take tx))
+    match channel.receive(rx) {
+        Ok(v) => v,
+        Error(_) => false,
+    }
+}
+
+fn push(h: Hub, name: String, row: String) waits {
+    tell(h, Push(string.from(name), string.from(row)))
+}
+
+fn unique(h: Hub, name: String, row: String) -> bool waits {
+    let (take tx, take rx) = channel.new::[bool](1)
+    tell(h, Unique(string.from(name), string.from(row), take tx))
+    match channel.receive(rx) {
+        Ok(v) => v,
+        Error(_) => false,
+    }
+}
+
+fn pop(h: Hub, name: String) -> String waits {
+    let (take tx, take rx) = channel.new::[String](1)
+    tell(h, Pop(string.from(name), take tx))
+    match channel.receive(rx) {
+        Ok(take v) => take v,
+        Error(_) => "",
+    }
+}
+
+fn rows(h: Hub, name: String) -> List[String] waits {
+    let (take tx, take rx) = channel.new::[List[String]](1)
+    tell(h, Rows(string.from(name), take tx))
+    match channel.receive(rx) {
+        Ok(take v) => take v,
+        Error(_) => list.new(),
+    }
+}
+
+fn gauge(h: Hub) -> Gauged waits {
+    let (take tx, take rx) = channel.new::[Gauged](1)
+    tell(h, Gauge(take tx))
+    match channel.receive(rx) {
+        Ok(take v) => take v,
+        Error(_) => Gauged(outstanding: 0, peak: 0),
+    }
+}
+
+fn sink(h: Hub, ident: String, requested: u64, retained: u64) -> String waits {
+    let (take tx, take rx) = channel.new::[String](1)
+    tell(h, Sink(string.from(ident), requested, retained, take tx))
+    match channel.receive(rx) {
+        Ok(take v) => take v,
+        Error(_) => "",
+    }
+}
+
+// Field i of a tab-separated row.
+fn column(row: String, i: u64) -> String {
+    let mut at = 0u64
+    let mut n = 0u64
+    while let Some((part, next)) = std.string.next_split(row, at, "\t") {
+        if n == i {
+            return clone(part)
+        }
+        n += 1
+        at = next
+    }
+    ""
+}

@@ -1,0 +1,505 @@
+type Ctx: send {
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    home: String,
+    run: String
+}
+
+type Service {
+    name: String,
+    child: Proc,
+    log: Task[Result[(), String]]
+}
+
+type Drain: send {
+    stream: ReadHalf,
+    file: HostFile
+}
+
+type Pair {
+    key: String,
+    value: String
+}
+
+fn context(
+    root: Dir,
+    x: Exec,
+    net: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    scenario: String,
+) -> Result[Ctx, String] waits {
+    let mut home = ""
+    std.file.read_string(root, mut home, "root")
+        ?=> |_| "build/harness/root is missing; run the laws setup"
+    let run = "runs/\(scenario)-\(host.wall_ms(clock))"
+    match host.mkdir(root, "runs") {
+        Ok(_) | Error(Exists) => {},
+        Error(_) => return Error("cannot create runs"),
+    }
+    host.mkdir(root, run) ?=> |_| "cannot create \(run)"
+    Ok(Ctx(
+        root: root,
+        x: x,
+        net: net,
+        clock: clock,
+        random: random,
+        tasks: tasks,
+        home: clone(string.trim_ascii(home)),
+        run: take run,
+    ))
+}
+
+fn after_ms(c: Clock, ms: u64) -> Until {
+    At(c, std.clock.deadline_after_ms(host.mono_ns(c), ms))
+}
+
+fn pause_ms(c: Clock, ms: u64) waits {
+    host.sleep_until(c, std.clock.deadline_after_ms(host.mono_ns(c), ms))
+}
+
+fn expired(c: Clock, end: u64) -> bool {
+    host.mono_ns(c) >= end
+}
+
+fn random_bytes(r: Random, n: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.fill(mut out, n, 0u8)
+    host.random(r, mut out)
+    take out
+}
+
+fn image(c: Ctx, name: String) -> Bytes {
+    clone(string.as_bytes("\(c.home)/bin/\(name)"))
+}
+
+fn path(c: Ctx, sub: String) -> String {
+    "\(c.home)/\(c.run)/\(sub)"
+}
+
+fn mkdir(c: Ctx, sub: String) -> Result[(), String] waits {
+    host.mkdir(c.root, "\(c.run)/\(sub)") ?=> |_| "cannot create \(sub)"
+    Ok(())
+}
+
+fn put(c: Ctx, sub: String, data: Bytes) -> Result[(), String] waits {
+    std.file.write(c.root, "\(c.run)/\(sub)", data) ?=> |_| "cannot write \(sub)"
+    Ok(())
+}
+
+fn get(c: Ctx, sub: String) -> Result[String, String] waits {
+    let mut out = ""
+    std.file.read_string(c.root, mut out, "\(c.run)/\(sub)") ?=> |_| "cannot read \(sub)"
+    Ok(take out)
+}
+
+fn exists(c: Ctx, sub: String) -> bool waits {
+    result.is_ok(host.stat(c.root, "\(c.run)/\(sub)"))
+}
+
+fn launcher(take program: Bytes, args: List[String]) -> List[Bytes] {
+    let mut argv: List[Bytes] = [b"launcher", b"run", take program, b"--"]
+    for a in args {
+        list.push(mut argv, clone(string.as_bytes(a)))
+    }
+    take argv
+}
+
+fn drain_log(take job: Drain) -> Result[(), String] waits {
+    let Drain(stream: take stream, file: take file) = take job
+    let mut pipe = take stream
+    let mut dest = take file
+    let mut data: Bytes = list.with_capacity(8192)
+    while (host.recv_bounded(mut pipe, mut data, 8192, Never) ?=> |_| "cannot drain service log")
+        != 0 {
+        host.write(mut dest, data) ?=> |_| "cannot record service log"
+        list.clear(mut data)
+    }
+    host.close(take dest) ?=> |_| "cannot close service log"
+    Ok(())
+}
+
+fn tail(c: Ctx, log: String) -> String waits {
+    let text = match get(c, log) {
+        Ok(take t) => take t,
+        Error(_) => return "",
+    }
+    let n = string.byte_len(text)
+    let from = if n > 2000 {
+        n - 2000
+    } else {
+        0
+    }
+    match string.from_utf8(clone(list.slice(string.as_bytes(text), from, n))) {
+        Ok(take t) => take t,
+        Error(_) => clone(text),
+    }
+}
+
+fn spawn(
+    c: Ctx,
+    name: String,
+    take argv: List[Bytes],
+    env: List[(String, Bytes)],
+    cwd: String,
+    log: String,
+) -> Result[Service, String] waits {
+    let file = host.open(c.root, "\(c.run)/\(log)", Append) ?=> |_| "cannot open \(log)"
+    let launch = Launch(
+        program: "hirsel",
+        args: take argv,
+        env: clone(env),
+        dir: "work",
+        path: "\(c.run)/\(cwd)",
+        io: Streams(stdin: Discard, stdout: Discard, stderr: Piped),
+    )
+    let Ok(Spawned(take child, _, _, Some(take errors))) = exec.spawn(c.x, launch) else {
+        return Error("cannot launch \(name)")
+    }
+    let worker = task.spawn(
+        c.tasks,
+        bytes 65536,
+        Drain(stream: take errors, file: take file),
+        drain_log,
+    )
+    Ok(Service(name: string.from(name), child: take child, log: take worker))
+}
+
+fn listening(c: Ctx, port: u16) -> bool waits {
+    match host.connect(c.net, std.net.localhost(port), after_ms(c.clock, 200)) {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+fn await_port(
+    c: Ctx,
+    mut s: Service,
+    port: u16,
+    seconds: u64,
+    log: String,
+) -> Result[(), String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(c.clock), seconds * 1000)
+    while !expired(c.clock, end) {
+        match exec.wait(mut s.child, after_ms(c.clock, 1)) {
+            Error(TimedOut) => {},
+            Ok(t) => return Error("\(s.name) exited \(describe(t)): \(tail(c, log))"),
+            Error(_) => return Error("\(s.name) cannot be watched"),
+        }
+        if listening(c, port) {
+            return Ok(())
+        }
+        pause_ms(c.clock, 50)
+    }
+    Error("\(s.name) did not listen on \(port): \(tail(c, log))")
+}
+
+fn describe(t: Termination) -> String {
+    match t {
+        Exited(code) => "exit \(code)",
+        Signalled(n) => "signal \(n)",
+    }
+}
+
+// A crash ends the launcher's group with SIGKILL; a stop sends SIGTERM and wants a clean exit.
+fn stop(c: Ctx, take s: Service, crash: bool) -> Result[(), String] waits {
+    halt(c, take s, crash, None)
+}
+
+// halt raises the hub flag in after once the signal is sent, before the service has ended.
+fn halt(
+    c: Ctx,
+    take s: Service,
+    crash: bool,
+    take after: Option[(Hub, String)],
+) -> Result[(), String] waits {
+    let Service(name: take name, child: take child, log: take log) = take s
+    let mut p = take child
+    if let Ok(t) = exec.wait(mut p, after_ms(c.clock, 1)) {
+        let _ = task.join(take log)
+        return Error("\(name) had already ended: \(describe(t))")
+    }
+    let signal = if crash {
+        SigKill
+    } else {
+        SigTerm
+    }
+    exec.signal(mut p, signal) ?=> |_| "cannot signal \(name)"
+    if let Some((take h, take flag_name)) = take after {
+        set(h, flag_name)
+    }
+    let ended = exec.wait(mut p, after_ms(c.clock, 20000))
+    let _ = task.join(take log)
+    let t = ended ?=> |_| "\(name) did not stop"
+    let clean = match t {
+        Exited(0) => !crash,
+        Exited(137) | Signalled(9) => crash,
+        _ => false,
+    }
+    if !clean {
+        return Error(
+            "\(name) ended with \(describe(t)) after \(if crash { "SIGKILL" } else { "SIGTERM" })",
+        )
+    }
+    Ok(())
+}
+
+type Ran {
+    code: u8,
+    out: String,
+    err: String
+}
+
+fn once(
+    c: Ctx,
+    take argv: List[Bytes],
+    env: List[(String, Bytes)],
+    cwd: String,
+    seconds: u64,
+) -> Result[Ran, String] waits {
+    let launch = Launch(
+        program: "hirsel",
+        args: take argv,
+        env: clone(env),
+        dir: "work",
+        path: "\(c.run)/\(cwd)",
+        io: Streams(stdin: Discard, stdout: Piped, stderr: Piped),
+    )
+    let o = std.exec.output(
+        c.tasks,
+        c.x,
+        launch,
+        bytes 4194304,
+        bytes 4194304,
+        after_ms(c.clock, seconds * 1000),
+    )
+        ?=> |_| "command did not finish"
+    let code = match o.termination {
+        Exited(n) => n,
+        Signalled(n) => 128 + n,
+    }
+    Ok(Ran(
+        code: code,
+        out: string.from_utf8(clone(o.stdout.data)) ?=> |_| "stdout is not UTF-8",
+        err: string.from_utf8(clone(o.stderr.data)) ?=> |_| "stderr is not UTF-8",
+    ))
+}
+
+fn check(ok: bool, why: String) -> Result[(), String] {
+    if ok {
+        Ok(())
+    } else {
+        Error(string.from(why))
+    }
+}
+
+fn hex(b: Bytes) -> String {
+    std.hex.encode(b)
+}
+
+fn b64(b: Bytes) -> String {
+    let mut out = ""
+    std.base64.encode(mut out, b)
+    take out
+}
+
+fn b64url(b: Bytes) -> String {
+    let mut out = ""
+    std.base64.encode_url(mut out, b, false)
+    take out
+}
+
+fn unb64(s: String) -> Bytes {
+    match std.base64.decode_to_bytes(s) {
+        Ok(take b) => take b,
+        Error(_) => list.new(),
+    }
+}
+
+// Canonical JSON: compact, members sorted by key, strings re-quoted. Two documents are
+// equal as values exactly when their canonical forms are equal.
+fn render(x: std.json.Json, mut out: String) {
+    render_into(x, "", "", "", mut out)
+}
+
+// As render, with the value at pointer target replaced by the JSON text value.
+fn render_into(x: std.json.Json, here: String, target: String, value: String, mut out: String) {
+    if target != "" && here == target {
+        string.push(mut out, value)
+        return
+    }
+    match x {
+        Null => string.push(mut out, "null"),
+        False => string.push(mut out, "false"),
+        True => string.push(mut out, "true"),
+        Num(t) => string.push(mut out, text.as_string(t)),
+        Str(t) => string.push(mut out, std.json.quote(text.as_string(t))),
+        Arr(xs) => {
+            string.push(mut out, "[")
+            let mut first = true
+            let mut i = 0u64
+            for v in xs {
+                if !first {
+                    string.push(mut out, ",")
+                }
+                first = false
+                render_into(v, "\(here)/\(i)", target, value, mut out)
+                i += 1
+            }
+            string.push(mut out, "]")
+        },
+        Obj(ms) => {
+            let mut pairs: List[Pair] = list.new()
+            for m in ms {
+                let k = text.as_string(m.key)
+                let mut v = ""
+                render_into(m.value, "\(here)/\(k)", target, value, mut v)
+                let mut replaced = false
+                for i in 0u64 .. list.len(pairs) {
+                    if pairs[i].key == k {
+                        pairs[i].value = clone(v)
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    list.push(mut pairs, Pair(key: clone(k), value: take v))
+                }
+            }
+            list.sort_stable(mut pairs, by_key)
+            string.push(mut out, "{")
+            for i in 0u64 .. list.len(pairs) {
+                if i > 0 {
+                    string.push(mut out, ",")
+                }
+                string.push(mut out, std.json.quote(pairs[i].key))
+                string.push(mut out, ":")
+                string.push(mut out, pairs[i].value)
+            }
+            string.push(mut out, "}")
+        },
+    }
+}
+
+fn canon(raw: String) -> Result[String, String] {
+    let mut out = ""
+    region r {
+        let Ok(doc) = std.json.parse(r, clone(raw)) else {
+            return Error("not JSON: \(raw)")
+        }
+        render(doc, mut out)
+    }
+    Ok(take out)
+}
+
+// The canonical JSON at pointer p of doc, or "" when doc has nothing there.
+fn at(doc: String, p: String) -> String {
+    let mut out = ""
+    region r {
+        let Ok(d) = std.json.parse(r, clone(doc)) else {
+            return ""
+        }
+        let Some(v) = std.json.pointer(d, p) else {
+            return ""
+        }
+        render(v, mut out)
+    }
+    take out
+}
+
+// The string at p, or "" when p holds no string.
+fn text_at(doc: String, p: String) -> String {
+    let mut out = ""
+    region r {
+        let Ok(d) = std.json.parse(r, clone(doc)) else {
+            return ""
+        }
+        let Some(v) = std.json.pointer(d, p) else {
+            return ""
+        }
+        let Some(t) = std.json.as_text(v) else {
+            return ""
+        }
+        string.push(mut out, t)
+    }
+    take out
+}
+
+// An integer at p, written either as a number or as a decimal string.
+fn int_at(doc: String, p: String) -> Option[i64] {
+    let v = at(doc, p)
+    let digits = match string.strip_prefix(v, "\"") {
+        Some(rest) => match string.rsplit_once(rest, "\"") {
+            Some((inner, _)) => clone(inner),
+            None => return None,
+        },
+        None => clone(v),
+    }
+    let parsed: Result[i64, ParseError] = int.parse(digits)
+    match parsed {
+        Ok(n) => Some(n),
+        Error(_) => None,
+    }
+}
+
+fn num(doc: String, p: String) -> Result[i64, String] {
+    match int_at(doc, p) {
+        Some(n) => Ok(n),
+        None => Error("no integer at \(p) in \(doc)"),
+    }
+}
+
+fn count(doc: String, p: String) -> u64 {
+    region r {
+        let Ok(d) = std.json.parse(r, clone(doc)) else {
+            return 0
+        }
+        let Some(v) = std.json.pointer(d, p) else {
+            return 0
+        }
+        option.unwrap_or(std.json.array_len(v), 0)
+    }
+}
+
+fn quote(s: String) -> String {
+    std.json.quote(s)
+}
+
+fn by_key(a: Pair, b: Pair) -> Order {
+    order.compare(a.key, b.key)
+}
+
+fn replace_at(doc: String, target: String, value: String) -> String {
+    let mut out = ""
+    region r {
+        let Ok(d) = std.json.parse(r, clone(doc)) else {
+            return clone(doc)
+        }
+        render_into(d, "", target, value, mut out)
+    }
+    take out
+}
+
+fn joined(xs: List[String]) -> String {
+    let mut out = "["
+    for i in 0u64 .. list.len(xs) {
+        if i > 0 {
+            string.push(mut out, ", ")
+        }
+        string.push(mut out, xs[i])
+    }
+    string.push(mut out, "]")
+    take out
+}
+
+fn report(out: Stderr, outcome: Result[(), String]) -> Result[(), String] waits {
+    if let Error(why) = outcome {
+        let _ = stderr.write(out, "\(why)\n")
+        return Error(clone(why))
+    }
+    Ok(())
+}

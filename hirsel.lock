@@ -119,6 +119,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
         )),
+        ("hirsel.ai/systems_harness@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/systems-harness",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/workflow_engine_core@1", LockRow(
             kind: Member(
                 version: "1.0.0",

@@ -1,0 +1,712 @@
+// Six loopback merchant writers on 17701..17706 and the checkout on 17707. The checkout
+// reaches each merchant through a TLS front on 17801..17806 that the scenario gates.
+type Market {
+    c: Ctx,
+    scenario: String,
+    hub: Hub,
+    keeper: Task[()],
+    fronts: List[Task[()]],
+    services: List[Service],
+    buyers: List[String],
+    env: List[(String, Bytes)]
+}
+
+type FrontJob: send {
+    listener: Listener,
+    server: std.https.Server,
+    hub: Hub,
+    net: Net,
+    clock: Clock,
+    tasks: Tasks,
+    port: u16,
+    scenario: String
+}
+
+type RelayJob: send {
+    socket: Socket,
+    server: std.https.Server,
+    hub: Hub,
+    net: Net,
+    clock: Clock,
+    port: u16,
+    scenario: String
+}
+
+fn ledger(c: Ctx) -> Bytes {
+    image(c, "payment-ledger")
+}
+
+fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] waits {
+    mkdir(c, "checkout")?
+    mkdir(c, "reconciliation")?
+    for i in 0u64 .. 6 {
+        mkdir(c, "M\(i)")?
+    }
+    let now = host.wall_ms(c.clock)
+    let start = option.unwrap(std.time.from_unix_ms(now - 60000))
+    let end = option.unwrap(std.time.from_unix_ms(now + 86400000))
+    let mut ca = std.https.run_ca(c.random, "payment-ledger loopback", start, end)
+        ?=> |_| "cannot make the loopback CA"
+    let mut roots: Bytes = list.new()
+    std.https.push_roots(mut roots, ca)
+    put(c, "tls.pem", roots)?
+    let identity = std.https.issue(
+        mut ca,
+        c.random,
+        "payment-ledger loopback",
+        [Address(V4(127, 0, 0, 1))],
+    )
+        ?=> |_| "cannot issue the front certificate"
+    let Some(take server) = std.https.server([take identity]) else {
+        return Error("cannot make the TLS front")
+    }
+    let mut public: Bytes = list.with_capacity(32)
+    let key = secret.sign_key(Ed25519, c.random, "sign(ed25519)", mut public)
+        ?=> |_| "cannot make the token key"
+    let jwks = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"session\",\"alg\":\"EdDSA\",\"x\":\"\(b64url(public))\"}]}"
+    if !exists(c, "checkout/buyer.key") {
+        put(c, "checkout/buyer.key", random_bytes(c.random, 16))?
+    }
+    let signer = std.jwt.signer_with_kid(std.jwt.signer(EdDsa, c.random, take key), "session")
+    let exp = now / 1000 + 3500
+    let mut buyers: List[String] = list.new()
+    for i in 0u64 .. 6 {
+        put(c, "M\(i)/public.jwks", string.as_bytes(jwks))?
+        for sub in ["buyer", "checkout"] {
+            let mut token = ""
+            std.jwt.sign_jwt(
+                signer,
+                mut token, "{\"iss\":\"payment-ledger\",\"aud\":\"M\(i)\",\"sub\":\"\(sub)\",\"exp\":\(exp)}",
+            )
+                ?=> |_| "cannot sign a token"
+            if sub == "buyer" {
+                list.push(mut buyers, take token)
+            } else {
+                put(c, "checkout/token-M\(i)", string.as_bytes(token))?
+            }
+        }
+    }
+    Ok((take buyers, take server))
+}
+
+fn front(take job: FrontJob) waits {
+    let FrontJob(
+        listener: take listener,
+        server: take server,
+        hub: take hub,
+        net: n,
+        clock: clock,
+        tasks: tasks,
+        port: port,
+        scenario: take scenario,
+    ) = take job
+    let mut l = take listener
+    let mut relays: List[Task[()]] = list.new()
+    while !flag(hub, "stop") {
+        if let Ok((take socket, _)) = host.accept(mut l, after_ms(clock, 200)) {
+            let job = RelayJob(
+                socket: take socket,
+                server: std.https.share(server),
+                hub: share(hub),
+                net: n,
+                clock: clock,
+                port: port,
+                scenario: clone(scenario),
+            )
+            list.push(mut relays, task.spawn(tasks, bytes 8388608, take job, relay))
+        }
+    }
+    while let Some(take r) = list.pop(mut relays) {
+        let _ = task.join(take r)
+    }
+}
+
+// A refused gate closes the connection without a reply, as a lost packet would.
+fn relay(take job: RelayJob) waits {
+    let RelayJob(
+        socket: take socket,
+        server: take server,
+        hub: take hub,
+        net: n,
+        clock: clock,
+        port: port,
+        scenario: take scenario,
+    ) = take job
+    let until = after_ms(clock, 30000)
+    let Ok((take r, take w)) = std.https.handshake(take socket, server, until) else {
+        return
+    }
+    let mut reader = take r
+    let mut writer = take w
+    let Ok(request) = read_request(mut reader, until) else {
+        return
+    }
+    let Ok(body) = string.from_utf8(clone(request.body)) else {
+        return
+    }
+    let backend = port - 100
+    let wide: u64 = int.widen(backend)
+    let shard = wide - 17701
+    let phase = text_at(body, "/operation/Participant/phase")
+    if !market_gate(hub, scenario, "before", request.path, shard, phase) {
+        return
+    }
+    let Ok(
+        reply,
+    ) = exchange(
+        n,
+        clock,
+        backend,
+        "POST",
+        request.path,
+        request.headers,
+        request.body,
+        5000,
+    ) else {
+        return
+    }
+    if reply.status == 200 && !market_gate(hub, scenario, "after", request.path, shard, phase) {
+        return
+    }
+    let _ = respond(mut writer, reply.status, reply.body, until)
+}
+
+fn market_gate(
+    h: Hub,
+    scenario: String,
+    when: String,
+    path: String,
+    shard: u64,
+    phase: String,
+) -> bool waits {
+    push(h, "calls", "\(when) \(path) M\(shard) \(phase)")
+    let before = when == "before"
+    let receive = path == "/receive"
+    let commit = phase == "Commit"
+    if scenario == "settle" {
+        if before && receive && shard == 0 && commit && !flag(h, "release") {
+            set(h, "ready")
+            let _ = wait(h, "release", 10000)
+            return false
+        }
+        if before && shard == 2 && commit {
+            set(h, "debit_committed")
+            let _ = wait(h, "allow_credit", 10000)
+        }
+        if before && shard == 5 && commit {
+            let _ = wait(h, "allow_fee", 10000)
+        }
+        if !before && receive && shard == 2 && commit && claim(h, "credit_lost") {
+            set(h, "credited")
+            return false
+        }
+    } else if receive
+        && phase == "Reserve"
+        && shard == 0
+        && ((scenario == "refusal" && before) || (scenario == "deadline" && !before)) {
+        set(h, "ready")
+        let _ = wait(h, "release", 10000)
+    }
+    true
+}
+
+fn open_market(c: Ctx, scenario: String) -> Result[Market, String] waits {
+    let (take buyers, take server) = provision(c)?
+    let (take hub, take keeper) = start_hub(c.tasks, c.clock, list.new())
+    let mut m = Market(
+        c: clone(c),
+        scenario: string.from(scenario),
+        hub: take hub,
+        keeper: take keeper,
+        fronts: list.new(),
+        services: list.new(),
+        buyers: take buyers,
+        env: [("SSL_CERT_FILE", clone(string.as_bytes(path(c, "tls.pem"))))],
+    )
+    for i in 0u64 .. 6 {
+        let port: u16 = int.narrow(17801 + i)
+        let (
+            take listener,
+            _,
+        ) = host.listen(c.net, std.net.localhost(port), 64) ?=> |_| "cannot listen on \(port)"
+        let job = FrontJob(
+            listener: take listener,
+            server: std.https.share(server),
+            hub: share(m.hub),
+            net: c.net,
+            clock: c.clock,
+            tasks: c.tasks,
+            port: port,
+            scenario: string.from(scenario),
+        )
+        list.push(mut m.fronts, task.spawn(c.tasks, bytes 67108864, take job, front))
+        start_writer(mut m, "M\(i)", int.narrow(17701 + i))?
+    }
+    start_writer(mut m, "checkout", 17707)?
+    Ok(take m)
+}
+
+fn start_writer(mut m: Market, name: String, port: u16) -> Result[(), String] waits {
+    let log = "\(name)/service.log"
+    let mut s = spawn(m.c, name, launcher(ledger(m.c), [string.from(name)]), m.env, name, log)?
+    await_port(m.c, mut s, port, 12, log)?
+    list.push(mut m.services, take s)
+    Ok(())
+}
+
+fn stop_writer(mut m: Market, name: String, crash: bool) -> Result[(), String] waits {
+    for i in 0u64 .. list.len(m.services) {
+        if m.services[i].name == name {
+            let s = list.remove(mut m.services, i)
+            return stop(m.c, take s, crash)
+        }
+    }
+    Error("\(name) is not running")
+}
+
+fn clear_cuts(m: Market) waits {
+    set(m.hub, "release")
+    set(m.hub, "allow_credit")
+    set(m.hub, "allow_fee")
+}
+
+fn close_market(take m: Market) -> Result[(), String] waits {
+    clear_cuts(m)
+    let Market(
+        c: c,
+        hub: take hub,
+        keeper: take keeper,
+        fronts: take fronts,
+        services: take services,
+        ..,
+    ) = take m
+    let mut errors = ""
+    let mut running = take services
+    while let Some(take s) = list.pop(mut running) {
+        if let Error(why) = stop(c, take s, false) {
+            string.push(mut errors, "\(why)\n")
+        }
+    }
+    set(hub, "stop")
+    let mut tasks = take fronts
+    while let Some(take f) = list.pop(mut tasks) {
+        let _ = task.join(take f)
+    }
+    tell(hub, Stop)
+    let _ = task.join(take keeper)
+    check(errors == "", errors)
+}
+
+fn buyer(m: Market, args: List[String]) -> Result[String, String] waits {
+    let mut words: List[String] = ["buyer"]
+    for a in args {
+        list.push(mut words, clone(a))
+    }
+    let ran = once(m.c, launcher(ledger(m.c), words), m.env, "checkout", 10)?
+    if ran.code != 0 {
+        return Error("buyer \(words[1]): exit \(ran.code), \(ran.err)")
+    }
+    canon(ran.err)
+}
+
+fn status(m: Market) -> Result[String, String] waits {
+    buyer(m, ["status", "41"])
+}
+
+fn merchant(
+    m: Market,
+    i: u64,
+    target: String,
+    data: String,
+    token: String,
+    expected: u16,
+) -> Result[String, String] waits {
+    let key = "\"\(hex(random_bytes(m.c.random, 16)))\""
+    let reply = exchange(
+        m.c.net,
+        m.c.clock,
+        int.narrow(17701 + i),
+        "POST",
+        target,
+        json_headers(token, key),
+        clone(string.as_bytes(data)),
+        5000,
+    )?
+    if reply.status != expected {
+        return Error("M\(i) \(target): \(reply.status) \(reply.body)")
+    }
+    if reply.body == "" {
+        return Ok("")
+    }
+    canon(reply.body)
+}
+
+fn as_buyer(m: Market, i: u64, target: String, data: String) -> Result[String, String] waits {
+    merchant(m, i, target, data, m.buyers[i], 200)
+}
+
+fn credential(m: Market, shard: u64) -> Result[String, String] waits {
+    get(m.c, "checkout/token-M\(shard)")
+}
+
+fn balance(m: Market, shard: u64, account: u64) -> Result[String, String] waits {
+    as_buyer(m, shard, "/balance", "{\"account\":\(account)}")
+}
+
+fn accounts(m: Market) -> Result[List[String], String] waits {
+    let mut rows: List[String] = list.new()
+    for i in 0u64 .. 6 {
+        for a in 0u64 .. 3 {
+            list.push(mut rows, balance(m, i, a)?)
+        }
+    }
+    Ok(take rows)
+}
+
+fn participant(wire: String) -> u64 {
+    let raw = unb64(text_at(wire, "/participant"))
+    if list.len(raw) < 2 {
+        return 99
+    }
+    let digits = option.unwrap_or(
+        result.ok(string.from_utf8(clone(list.slice(raw, 1, list.len(raw))))),
+        "",
+    )
+    let parsed: Result[u64, ParseError] = int.parse(digits)
+    result.unwrap_or(parsed, 99)
+}
+
+fn wire(terms: String, phase: String) -> String {
+    "{\"operation\":{\"Participant\":{\"terms\":\(terms),\"phase\":\(phase)}}}"
+}
+
+// The participant's proof for terms in phase, or "" when it has none.
+fn proof(m: Market, terms: String, phase: String) -> Result[String, String] waits {
+    let shard = participant(terms)
+    let found = merchant(m, shard, "/lookup", wire(terms, phase), credential(m, shard)?, 200)?
+    if found == "\"NoProof\"" {
+        return Ok("")
+    }
+    Ok(at(found, "/Phase"))
+}
+
+fn observed(m: Market, plan: String, expected: i64) -> Result[List[i64], String] waits {
+    let wallets = accounts(m)?
+    let mut spendable = 0i64
+    let mut flight = 0i64
+    for row in wallets {
+        spendable += num(row, "/available")?
+        flight += num(row, "/pending_debits")?
+    }
+    for k in 0u64 .. count(plan, "/legs") {
+        let leg = at(plan, "/legs/\(k)")
+        let receipt = proof(m, leg, "\"Commit\"")?
+        if receipt != "" {
+            check(
+                at(receipt, "/terms") == leg
+                    && text_at(receipt, "/outcome")
+                        == "Posted", "commit proof \(receipt) for \(leg)",
+            )?
+            let amount = num(leg, "/amount")?
+            flight += if text_at(leg, "/side") == "Debit" {
+                amount
+            } else {
+                0 - amount
+            }
+        }
+    }
+    check(
+        flight == expected
+            && spendable + flight
+                == 90000, "in flight \(flight), spendable \(spendable), wanted \(expected) of 90000",
+    )?
+    Ok([
+        num(wallets[0], "/available")?,
+        num(wallets[7], "/available")?,
+        num(wallets[17], "/available")?,
+    ])
+}
+
+fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), String] waits {
+    for shard in 0u64 .. 6 {
+        let reply = exchange(
+            m.c.net,
+            m.c.clock,
+            int.narrow(17701 + shard),
+            "GET",
+            "/postings",
+            [Header(name: "Authorization", value: "Bearer \(m.buyers[shard])")],
+            list.new(),
+            5000,
+        )?
+        check(reply.status == 200, "M\(shard) /postings: \(reply.status)")?
+        let snapshot = canon(reply.body)?
+        check(count(snapshot, "/groups") == 1, "M\(shard) groups: \(snapshot)")?
+        check(
+            text_at(snapshot, "/groups/0/kind") == "complete"
+                && at(snapshot, "/outcomes") == "[]", "M\(shard) cut: \(snapshot)",
+        )?
+        let rows = at(snapshot, "/groups/0/rows")
+        let mut wanted = "[]"
+        if list.contains(committed, shard) {
+            for k in 0u64 .. count(plan, "/legs") {
+                let term = at(plan, "/legs/\(k)")
+                if participant(term) == shard {
+                    wanted = canon(
+                        "[{\"slot\":\"leg_postings\",\"table\":\"leg_postings\",\"key\":\"0\",\"present\":true,\"value\":{\"terms\":\(term),\"phase\":\"Commit\",\"outcome\":\"Posted\"}}]",
+                    )?
+                }
+            }
+        }
+        check(rows == wanted, "M\(shard) rows \(rows), wanted \(wanted)")?
+    }
+    Ok(())
+}
+
+fn poll_pending(
+    m: Market,
+    shard: u64,
+    account: u64,
+    key: String,
+    amount: i64,
+) -> Result[(), String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), 10000)
+    let mut last = ""
+    while !expired(m.c.clock, end) {
+        last = balance(m, shard, account)?
+        if int_at(last, "/\(key)") == Some(amount) {
+            return Ok(())
+        }
+        pause_ms(m.c.clock, 15)
+    }
+    Error("missing durable cut: M\(shard) account \(account) \(key) \(last)")
+}
+
+fn poll_decision(m: Market, decision: String, ms: u64) -> Result[(), String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), ms)
+    let mut last = ""
+    while !expired(m.c.clock, end) {
+        last = status(m)?
+        if at(last, "/decision") == decision {
+            return Ok(())
+        }
+        pause_ms(m.c.clock, 15)
+    }
+    Error("missing decision \(decision): \(last)")
+}
+
+fn poll_terminal(m: Market) -> Result[String, String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), 10000)
+    let mut last = ""
+    while !expired(m.c.clock, end) {
+        last = status(m)?
+        let mut done = true
+        for k in 0u64 .. count(last, "/progress") {
+            let r = at(last, "/progress/\(k)/terminal_receipt")
+            if r == "" || r == "null" {
+                done = false
+            }
+        }
+        if done {
+            return Ok(take last)
+        }
+        pause_ms(m.c.clock, 15)
+    }
+    Error("legs never reached terminal receipts: \(last)")
+}
+
+fn calls(m: Market) -> String waits {
+    let mut out = ""
+    for row in rows(m.hub, "calls") {
+        string.push(mut out, "\(row); ")
+    }
+    take out
+}
+
+fn settle_cuts(mut m: Market, plan: String) -> Result[(), String] waits {
+    check(at(status(m)?, "/decision") == "\"CommitDecided\"", "settle did not decide commit")?
+    check(observed(m, plan, 1000)? == [9000, 5000, 0], "prepared balances")?
+    for (
+        shard,
+        account,
+        key,
+        amount,
+    ) in [
+        (0u64, 0u64, "pending_debits", 1000i64),
+        (2, 1, "pending_credits", 970),
+        (5, 2, "pending_credits", 30),
+    ] {
+        check(
+            int_at(balance(m, shard, account)?, "/\(key)")
+                == Some(amount), "M\(shard) \(key) is not \(amount)",
+        )?
+    }
+    journal_cut(m, plan, [])?
+    let transfer = as_buyer(
+        m,
+        0,
+        "/transfer",
+        "{\"request_id\":\"42\",\"debit\":0,\"credit\":2,\"amount\":\"9001\"}",
+    )?
+    check(
+        at(transfer, "/outcome")
+            == "{\"Declined\":\"InsufficientFunds\"}", "overdraft transfer: \(transfer)",
+    )?
+    stop_writer(mut m, "checkout", true)?
+    set(m.hub, "release")
+    start_writer(mut m, "checkout", 17707)?
+    check(wait(m.hub, "debit_committed", 10000), "debit never committed: \(calls(m))")?
+    check(observed(m, plan, 1000)? == [9000, 5000, 0], "balances after the debit")?
+    journal_cut(m, plan, [0])?
+    set(m.hub, "allow_credit")
+    check(wait(m.hub, "credited", 10000), "credit never applied: \(calls(m))")?
+    check(observed(m, plan, 30)? == [9000, 5970, 0], "balances after the credit")?
+    journal_cut(m, plan, [0, 2])?
+    set(m.hub, "allow_fee")
+    Ok(())
+}
+
+fn market_body(mut m: Market) -> Result[(), String] waits {
+    let c = clone(m.c)
+    let scenario = clone(m.scenario)
+    let gross: u64 = if scenario == "refusal" {
+        10001
+    } else {
+        1000
+    }
+    let expiry = host.wall_ms(c.clock)
+        + if scenario == "deadline" {
+            2300u64
+        } else {
+            60000
+        }
+    if scenario == "settle" {
+        mkdir(c, "unprovisioned")?
+        put(c, "unprovisioned/buyer.key", random_bytes(c.random, 16))?
+        let attempt = once(
+            c,
+            launcher(ledger(c), ["buyer", "submit", "99", "1000", "30", "\(expiry)"]),
+            m.env,
+            "unprovisioned",
+            10,
+        )?
+        check(attempt.code != 0, "unprovisioned buyer admitted")?
+    }
+    let submit: List[String] = ["submit", "41", "\(gross)", "30", "\(expiry)"]
+    let plan = buyer(m, submit)?
+    let amounts = ["\(gross)", "\(gross - 30)", "30"]
+    let names = [b"M0", b"M2", b"M5"]
+    check(count(plan, "/legs") == 3, "plan legs: \(plan)")?
+    for k in 0u64 .. 3 {
+        check(text_at(plan, "/legs/\(k)/amount") == amounts[k], "leg \(k) amount: \(plan)")?
+        check(
+            unb64(text_at(plan, "/legs/\(k)/participant"))
+                == names[k], "leg \(k) participant: \(plan)",
+        )?
+    }
+    if !wait(m.hub, "ready", 8000) {
+        return Error("the gate never held: \(status(m)?) \(calls(m))")
+    }
+    let reserve = wire(at(plan, "/legs/0"), "\"Reserve\"")
+    merchant(m, 2, "/lookup", reserve, credential(m, 0)?, 401)?
+    merchant(m, 2, "/lookup", reserve, credential(m, 2)?, 401)?
+    if scenario == "settle" {
+        settle_cuts(mut m, plan)?
+    } else if scenario == "refusal" {
+        poll_pending(m, 2, 1, "pending_credits", 9971)?
+        poll_pending(m, 5, 2, "pending_credits", 30)?
+        set(m.hub, "release")
+    } else {
+        poll_pending(m, 0, 0, "pending_debits", 1000)?
+        poll_decision(m, "{\"AbortDecided\":\"Deadline\"}", 8000)?
+        set(m.hub, "release")
+    }
+    let final = poll_terminal(m)?
+    check(buyer(m, submit)? == plan, "resubmission changed the plan")?
+    check(status(m)? == final, "status moved after terminal receipts")?
+    check(at(final, "/plan") == plan, "status plan differs")?
+    let reason = if scenario == "refusal" {
+        "Refused"
+    } else {
+        "Deadline"
+    }
+    let mut prepared: List[String] = list.new()
+    for k in 0u64 .. 3 {
+        let leg = at(plan, "/legs/\(k)")
+        let receipt = at(final, "/progress/\(k)/terminal_receipt")
+        check(at(receipt, "/terms") == leg, "leg \(k) receipt terms")?
+        if scenario == "settle" {
+            check(
+                text_at(final, "/progress/\(k)/reserve_receipt/outcome")
+                    == "Held", "leg \(k) reserve",
+            )?
+            check(
+                text_at(receipt, "/phase") == "Commit"
+                    && text_at(receipt, "/outcome") == "Posted", "leg \(k) receipt \(receipt)",
+            )?
+        } else {
+            check(
+                at(receipt, "/phase") == "{\"Void\":\"\(reason)\"}"
+                    && at(receipt, "/outcome")
+                        == "{\"Released\":\"\(reason)\"}", "leg \(k) receipt \(receipt)",
+            )?
+        }
+        check(
+            proof(m, leg, at(receipt, "/phase"))?
+                == receipt, "leg \(k) proof differs from its receipt",
+        )?
+        list.push(mut prepared, proof(m, leg, "\"Reserve\"")?)
+    }
+    if scenario == "deadline" {
+        let token = credential(m, 0)?
+        let replay = merchant(m, 0, "/receive", reserve, token, 200)?
+        check(at(replay, "/Phase") == prepared[0], "deadline replay \(replay)")?
+        let _ = merchant(m, 0, "/receive", wire(at(plan, "/legs/0"), "\"Commit\""), token, 409)?
+    }
+    for row in accounts(m)? {
+        check(
+            text_at(row, "/pending_debits") == "0"
+                && text_at(row, "/pending_credits") == "0", "pending after terminal: \(row)",
+        )?
+    }
+    journal_cut(
+        m,
+        plan,
+        if scenario == "settle" {
+            [0, 2, 5]
+        } else {
+            []
+        },
+    )?
+    let balances = observed(m, plan, 0)?
+    check(
+        balances
+            == if scenario == "settle" {
+                [9000, 5970, 30]
+            } else {
+                [10000, 5000, 0]
+            },
+        "final balances",
+    )?
+    Ok(())
+}
+
+fn marketplace(c: Ctx, scenario: String) -> Result[(), String] waits {
+    let mut m = open_market(c, scenario)?
+    let env = clone(m.env)
+    let outcome = market_body(mut m)
+    let closed = close_market(take m)
+    outcome?
+    closed?
+    let audit = once(c, launcher(ledger(c), ["audit"]), env, ".", 30)?
+    check(audit.code == 0, "audit: \(audit.err)")?
+    let posts = num(canon(audit.err)?, "")?
+    check(
+        posts
+            == if scenario == "settle" {
+                3
+            } else {
+                0
+            }, "audit found \(posts) journal postings",
+    )
+}

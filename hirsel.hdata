@@ -4,5 +4,6 @@ pkg_v1.Workspace(
         "packages/payment-ledger-place",
         "packages/workflow-engine-core",
         "packages/workflow-engine-place",
+        "packages/systems-harness",
     ],
 )

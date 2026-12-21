@@ -1,0 +1,598 @@
+// The workflow desk on 17741, called through `hirsel call` with the operator credential.
+type Desk {
+    c: Ctx,
+    fx: Fixture,
+    operator: Bytes,
+    image: String,
+    process: Option[Service]
+}
+
+type Want =
+    HoldTag(String)
+    | StatusTag(String)
+    | AnyDead
+    | AllConfirmed
+    | HeldReconcile
+    | PartnerLatest(i64)
+    | FreeSlots(i64)
+
+fn open_desk(c: Ctx) -> Result[Desk, String] waits {
+    mkdir(c, "desk")?
+    mkdir(c, "receivers")?
+    let operator = random_bytes(c.random, 16)
+    put(c, "desk/operator-key", operator)?
+    let bearer = hex(random_bytes(c.random, 32))
+    put(c, "desk/fixture-bearer", string.as_bytes(bearer))?
+    let fx = open_fixture(c, bearer)?
+    Ok(Desk(
+        c: clone(c),
+        fx: take fx,
+        operator: take operator,
+        image: "workflow-place",
+        process: None,
+    ))
+}
+
+fn start_desk(mut d: Desk, flags: List[String]) -> Result[(), String] waits {
+    let mut s = spawn(d.c, "desk", launcher(image(d.c, d.image), flags), [], "desk", "desk.log")?
+    let up = await_port(d.c, mut s, 17741, 30, "desk.log")
+    d.process = Some(take s)
+    up
+}
+
+fn stop_desk(mut d: Desk, crash: bool) -> Result[(), String] waits {
+    match replace(mut d.process, None) {
+        Some(take s) => stop(d.c, take s, crash),
+        None => Ok(()),
+    }
+}
+
+fn close_desk(take d: Desk) -> Result[(), String] waits {
+    for name in ["drop_charge", "open_partner", "leave_barrier", "open_charge", "open_warehouse"] {
+        set(d.fx.hub, name)
+    }
+    let Desk(c: c, fx: take fx, process: take process, ..) = take d
+    let stopped = match take process {
+        Some(take s) => stop(c, take s, false),
+        None => Ok(()),
+    }
+    let closed = close_fixture(c, take fx)
+    stopped?
+    closed
+}
+
+fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] waits {
+    let mut argv: List[
+        Bytes,
+    ] = [
+        b"call",
+        image(d.c, d.image),
+        b"--set",
+        b"place.n_place=16777216",
+        b"--url",
+        b"ws://127.0.0.1:17741/hirsel",
+        b"--credential-env",
+        b"WF_AUTH",
+        b"--",
+        clone(string.as_bytes("main/\(name)")),
+    ]
+    for a in args {
+        list.push(mut argv, clone(string.as_bytes(a)))
+    }
+    let env: List[
+        (String, Bytes),
+    ] = [("WF_AUTH", clone(string.as_bytes(hex(string.as_bytes(hex(d.operator))))))]
+    let ran = once(d.c, take argv, env, ".", 25)?
+    if ran.code != 0 {
+        return Error("\(name): \(ran.err) \(ran.out)")
+    }
+    let mut value = canon(ran.out)?
+    if text_at(value, "/tag") == "Returned" {
+        value = at(value, "/value")
+    }
+    if text_at(value, "/tag") != "Ok" {
+        return Error("\(name): \(value)")
+    }
+    let inner = at(value, "/value")
+    Ok(
+        if inner == "" {
+            "null"
+        } else {
+            take inner
+        },
+    )
+}
+
+fn denied(d: Desk, name: String, args: List[String]) -> Result[(), String] waits {
+    match call(d, name, args) {
+        Ok(_) => Error("\(name) unexpectedly authorized"),
+        Error(_) => Ok(()),
+    }
+}
+
+fn submit_as(d: Desk, id: u64, amount: u64, token: String) -> Result[String, String] waits {
+    call(
+        d,
+        "submit",
+        [
+            "--namespace",
+            hex(b"fulfillment"),
+            "--job", "\(id)",
+            "--product",
+            hex(b"field-guide"),
+            "--account",
+            hex(b"desk-eur"),
+            "--token",
+            hex(string.as_bytes(token)),
+            "--currency",
+            hex(b"EUR"),
+            "--amount", "\(amount)",
+        ],
+    )
+}
+
+fn submit(d: Desk, id: u64) -> Result[String, String] waits {
+    submit_as(d, id, 2400, "fixture-token")
+}
+
+fn inspect(d: Desk, id: u64) -> Result[String, String] waits {
+    call(d, "inspect_order", ["--arg", "\(id)"])
+}
+
+fn recover(d: Desk, held: String) -> Result[(), String] waits {
+    let generation = num(held, "/job/generation")?
+    let _ = call(d, "recover", ["--arg", "[41,\(at(held, "/job/run/value")),\(generation)]"])?
+    Ok(())
+}
+
+fn holds(v: String, want: Want) -> bool {
+    match want {
+        HoldTag(tag) => text_at(v, "/hold/value/tag") == tag,
+        StatusTag(tag) => text_at(v, "/status/tag") == tag,
+        AnyDead => {
+            for k in 0u64 .. count(v, "/targets") {
+                if text_at(v, "/targets/\(k)/disposition/tag") == "Dead" {
+                    return true
+                }
+            }
+            false
+        },
+        AllConfirmed => {
+            if count(v, "/targets") != 3 {
+                return false
+            }
+            for k in 0u64 .. 3 {
+                if text_at(v, "/targets/\(k)/disposition/tag") != "Confirmed" {
+                    return false
+                }
+            }
+            true
+        },
+        HeldReconcile => text_at(v, "/status/tag") == "Held"
+            && text_at(v, "/job/phase/tag") == "Reconcile",
+        PartnerLatest(n) => int_at(v, "/partner/value/latest/version") == Some(n),
+        FreeSlots(n) => int_at(v, "/quota/free") == Some(n),
+    }
+}
+
+fn until_order(d: Desk, id: u64, want: Want, seconds: u64) -> Result[String, String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), seconds * 1000)
+    let mut last = ""
+    while !expired(d.c.clock, end) {
+        last = inspect(d, id)?
+        if holds(last, want) {
+            return Ok(take last)
+        }
+        pause_ms(d.c.clock, 50)
+    }
+    Error("barrier timed out: \(last)")
+}
+
+fn until_sink(d: Desk, version: String) -> Result[(), String] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), 30000)
+    while !expired(d.c.clock, end) {
+        if sink_versions(d.fx.hub) == [string.from(version)] {
+            return Ok(())
+        }
+        pause_ms(d.c.clock, 50)
+    }
+    Error("partner sink never held only v\(version): \(joined(sink_versions(d.fx.hub)))")
+}
+
+fn empty(v: String) -> bool {
+    v == "" || v == "[]" || v == "null"
+}
+
+fn same(a: String, b: String, why: String) -> Result[(), String] {
+    check(a == b, "\(why): \(a) != \(b)")
+}
+
+fn crash(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    set(h, "poison")
+    set(h, "email_fault")
+    unset(h, "open_charge")
+    start_desk(mut d, [])?
+    let receipt = submit(d, 41)?
+    check(wait(h, "charge_committed", 15000), "PSP never applied")?
+    let before = inspect(d, 41)?
+    check(int_at(before, "/quota/active") == Some(1), "active before the crash: \(before)")?
+    stop_desk(mut d, true)?
+    set(h, "open_charge")
+    start_desk(mut d, [])?
+    same(submit(d, 41)?, receipt, "resubmitted receipt")?
+    let held = until_order(d, 41, HoldTag("InDoubt"), 30)?
+    check(text_at(held, "/outcome/tag") == "None", "outcome while in doubt")?
+    same(at(before, "/job/original"), at(held, "/job/original"), "original")?
+    same(at(before, "/job/run"), at(held, "/job/run"), "run")?
+    check(text_at(held, "/status/tag") == "InDoubt", "status while in doubt")?
+    recover(d, held)?
+    let _ = until_order(d, 41, AnyDead, 45)?
+    check(ops_of(h, "psp") == ["charge", "status"], "PSP traffic \(joined(ops_of(h, "psp")))")?
+    check(effects(h, "psp") == 1, "PSP effects")?
+    check(sent(h, "analytics", "receive") == 3, "analytics sends before redrive")?
+    check(sent(h, "warehouse", "receive") == 1, "warehouse sends")?
+    let dead = until_order(d, 41, StatusTag("CompletedWithDLQ"), 30)?
+    let analytics = at(dead, "/targets/2")
+    let observed = calls_of(h, "analytics", "receive")
+    let mut stamps: List[u64] = list.new()
+    for row in observed {
+        let parsed: Result[u64, ParseError] = int.parse(column(row, 2))
+        list.push(mut stamps, result.unwrap_or(parsed, 0))
+    }
+    check(
+        list.len(stamps) == 3
+            && stamps[1] - stamps[0] >= 1000000000
+            && stamps[2] - stamps[1]
+                >= 2000000000, "analytics retry intervals \(list.len(stamps)) stamps",
+    )?
+    check(sent(h, "receipt_email", "receive") == 2, "receipt email sends")?
+    unset(h, "poison")
+    let generation = num(analytics, "/job/generation")?
+    let _ = call(d, "redrive", ["--arg", "[41,\(generation)]"])?
+    let _ = until_order(d, 41, AllConfirmed, 30)?
+    let repaired = until_order(d, 41, StatusTag("Completed"), 30)?
+    same(at(repaired, "/job/redriven/0/wire_key"), at(analytics, "/wire_key"), "redriven key")?
+    let _ = call(d, "redrive", ["--arg", "[41,\(generation)]"])?
+    same(at(repaired, "/targets/2/wire_key"), at(analytics, "/wire_key"), "analytics key")?
+    for target in ["analytics", "receipt_email"] {
+        check(distinct_sends(h, target, "receive") == 1, "\(target) changed its command or key")?
+    }
+    check(sent(h, "analytics", "receive") == 4, "analytics sends after redrive")?
+    check(sent(h, "warehouse", "receive") == 1, "warehouse sends after redrive")?
+    for target in ["warehouse", "receipt_email", "analytics"] {
+        check(effects(h, target) == 1, "\(target) effects")?
+    }
+    stop_desk(mut d, false)?
+    start_desk(mut d, [])?
+    same(submit(d, 41)?, receipt, "receipt after reopen")?
+    same(at(inspect(d, 41)?, "/job/charge"), at(repaired, "/job/charge"), "charge after reopen")
+}
+
+fn stale(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    set(h, "capture_v1")
+    unset(h, "open_warehouse")
+    unset(h, "open_charge")
+    start_desk(mut d, [])?
+    let _ = submit(d, 41)?
+    until_sink(d, "1")?
+    let delayed = pop(h, "delayed")
+    check(delayed != "", "no v1 packet captured")?
+    set(h, "open_charge")
+    until_sink(d, "2")?
+    // The first keyed HTTP receipt expires, so the delayed packet reaches the business CAS.
+    pause_ms(d.c.clock, 5600)
+    let Some((key, raw)) = std.string.split_once(delayed, "\t") else {
+        return Error("malformed capture")
+    }
+    let reply = receive(station(d.fx.station), "partner", "receive", key, raw)
+    check(
+        reply.code == 200
+            && text_at(reply.body, "/Published/version")
+                == "2", "delayed v1 reply \(reply.code) \(reply.body)",
+    )?
+    let attempts = rows(h, "attempts")
+    check(
+        list.len(attempts) > 0
+            && attempts[list.len(attempts) - 1]
+                == "1\t2\tstale", "last partner attempt \(joined(attempts))",
+    )?
+    set(h, "open_warehouse")
+    until_sink(d, "3")
+}
+
+fn burst(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    unset(h, "open_charge")
+    start_desk(mut d, [])?
+    let mut receipts: List[String] = list.new()
+    for id in 41u64 .. 47 {
+        list.push(mut receipts, submit(d, id)?)
+    }
+    same(submit(d, 41)?, receipts[0], "duplicate receipt")?
+    let mut ordinals: List[String] = list.new()
+    for r in receipts {
+        let o = at(r, "/ordinal")
+        if !list.contains(ordinals, o) {
+            list.push(mut ordinals, take o)
+        }
+    }
+    check(list.len(ordinals) == 6, "ordinals \(joined(ordinals))")?
+    let end = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), 30000)
+    while gauge(h).outstanding != 3 {
+        check(!expired(d.c.clock, end), "outstanding charges never reached 3")?
+        pause_ms(d.c.clock, 50)
+    }
+    for id in 41u64 .. 47 {
+        let job = inspect(d, id)?
+        check(int_at(job, "/quota/active") == Some(3), "order \(id) quota \(job)")?
+        let phase = if id < 44 {
+            "Charging"
+        } else {
+            "Queued"
+        }
+        check(text_at(job, "/job/phase/tag") == phase, "order \(id) phase \(job)")?
+    }
+    set(h, "open_charge")
+    let end2 = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), 30000)
+    while effects(h, "psp") != 6 {
+        check(!expired(d.c.clock, end2), "PSP effects never reached 6")?
+        pause_ms(d.c.clock, 50)
+    }
+    let _ = until_order(d, 46, FreeSlots(3), 30)?
+    check(gauge(h).peak == 3, "loopback concurrency peak \(gauge(h).peak)")
+}
+
+fn drift(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    start_desk(mut d, ["--fixture-stop-after-journal"])?
+    let _ = submit(d, 41)?
+    check(wait(h, "finished", 20000), "missing post-Finished barrier")?
+    let before = inspect(d, 41)?
+    stop_desk(mut d, true)?
+    set(h, "leave_barrier")
+    start_desk(mut d, ["--fixture-change-on-reentry"])?
+    let held = until_order(d, 41, HoldTag("Request"), 30)?
+    let data = at(held, "/hold/value/values")
+    let expected = text_at(data, "/2")
+    let actual = text_at(data, "/3")
+    check(
+        int_at(data, "/1") == Some(0)
+            && string.byte_len(expected) == 64
+            && string.byte_len(actual) == 64
+            && expected != actual, "request hold \(data)",
+    )?
+    check(
+        text_at(held, "/outcome/tag") == "None"
+            && int_at(held, "/quota/active") == Some(1), "held order \(held)",
+    )?
+    same(at(before, "/job/original"), at(held, "/job/original"), "original")?
+    check(sent(h, "psp", "") == 1, "PSP sends after replay")
+}
+
+fn reconcile(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    for fault in ["lost", "amount", "key", "malformed"] {
+        push(h, "faults", fault)
+    }
+    unset(h, "open_charge")
+    start_desk(mut d, [])?
+    let _ = submit(d, 41)?
+    check(wait(h, "charge_committed", 15000), "PSP never applied")?
+    stop_desk(mut d, true)?
+    set(h, "open_charge")
+    start_desk(mut d, [])?
+    let held = until_order(d, 41, HoldTag("InDoubt"), 30)?
+    recover(d, held)?
+    let end = until_order(d, 41, HeldReconcile, 30)?
+    check(
+        int_at(end, "/job/probes") == Some(3)
+            && int_at(end, "/quota/active") == Some(1)
+            && empty(at(end, "/targets")), "exhausted reconciliation \(end)",
+    )?
+    check(
+        ops_of(h, "psp")
+            == [
+                "charge",
+                "status",
+                "status",
+                "status",
+                "status",
+            ], "PSP traffic \(joined(ops_of(h, "psp")))",
+    )
+}
+
+fn unsent(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    set(h, "intercept_charge")
+    start_desk(mut d, [])?
+    let _ = submit(d, 41)?
+    check(wait(h, "charge_intercepted", 15000), "charge never intercepted")?
+    stop_desk(mut d, true)?
+    set(h, "drop_charge")
+    check(effects(h, "psp") == 0, "PSP effects before reopen")?
+    start_desk(mut d, [])?
+    let held = until_order(d, 41, HoldTag("InDoubt"), 30)?
+    check(text_at(held, "/outcome/tag") == "None", "outcome while in doubt")?
+    recover(d, held)?
+    let end = until_order(d, 41, HeldReconcile, 30)?
+    check(
+        int_at(end, "/quota/active") == Some(1)
+            && empty(at(end, "/targets"))
+            && text_at(end, "/job/charge/tag") == "None", "parked reconciliation \(end)",
+    )?
+    check(sent(h, "psp", "charge") == 1, "PSP charge sends")?
+    check(effects(h, "psp") == 0, "PSP effects")
+}
+
+fn resend(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    unset(h, "open_charge")
+    start_desk(mut d, ["--fixture-verify-resend"])?
+    let _ = submit(d, 41)?
+    check(wait(h, "charge_committed", 15000), "PSP never applied")?
+    stop_desk(mut d, true)?
+    set(h, "open_charge")
+    start_desk(mut d, ["--fixture-verify-resend"])?
+    let held = until_order(d, 41, HoldTag("InDoubt"), 30)?
+    recover(d, held)?
+    let _ = until_order(d, 41, StatusTag("Completed"), 30)?
+    check(
+        ops_of(h, "psp")
+            == ["charge", "status", "charge"], "PSP traffic \(joined(ops_of(h, "psp")))",
+    )?
+    check(distinct_sends(h, "psp", "charge") == 1, "resend changed the command or key")?
+    check(effects(h, "psp") == 1, "PSP effects")
+}
+
+fn coalesce(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    unset(h, "open_partner")
+    start_desk(mut d, [])?
+    let _ = submit(d, 41)?
+    let staged = until_order(d, 41, PartnerLatest(3), 30)?
+    check(int_at(staged, "/partner/value/drain/value") == Some(1), "partner drain \(staged)")?
+    stop_desk(mut d, true)?
+    set(h, "open_partner")
+    start_desk(mut d, [])?
+    let _ = until_order(d, 41, StatusTag("Completed"), 30)?
+    let mut requested: List[String] = list.new()
+    for row in rows(h, "attempts") {
+        list.push(mut requested, column(row, 0))
+    }
+    check(
+        !list.contains(requested, "2")
+            && list.contains(requested, "1")
+            && list.contains(requested, "3"), "partner received \(joined(requested))",
+    )
+}
+
+fn ownership(mut d: Desk) -> Result[(), String] waits {
+    start_desk(mut d, [])?
+    let first = submit_as(d, 41, 2400, "decline")?
+    let adjusted = replace(mut d.operator, random_bytes(d.c.random, 16))
+    let refused = refuse_stranger(d)
+    d.operator = take adjusted
+    refused?
+    let end = until_order(d, 41, StatusTag("Completed"), 30)?
+    check(
+        text_at(end, "/job/phase/tag") == "Declined"
+            && empty(at(end, "/targets"))
+            && int_at(end, "/quota/free") == Some(3), "declined order \(end)",
+    )?
+    stop_desk(mut d, false)?
+    start_desk(mut d, [])?
+    same(submit_as(d, 41, 2400, "decline")?, first, "receipt after reopen")?
+    match submit_as(d, 41, 2401, "decline") {
+        Ok(_) => Error("changed admission terms accepted"),
+        Error(_) => Ok(()),
+    }
+}
+
+fn refuse_stranger(d: Desk) -> Result[(), String] waits {
+    denied(d, "inspect_order", ["--arg", "41"])?
+    denied(d, "redrive", ["--arg", "[41,0]"])?
+    match submit(d, 42) {
+        Ok(_) => Error("invalid bearer admitted an order"),
+        Error(_) => Ok(()),
+    }
+}
+
+fn drain(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    unset(h, "open_charge")
+    start_desk(mut d, [])?
+    let receipt = submit(d, 41)?
+    check(wait(h, "charge_committed", 15000), "PSP never applied")?
+    let before = inspect(d, 41)?
+    let Some(take s) = replace(mut d.process, None) else {
+        return Error("desk is not running")
+    }
+    halt(d.c, take s, false, Some((share(h), "open_charge")))?
+    start_desk(mut d, [])?
+    same(submit(d, 41)?, receipt, "receipt after drain")?
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), 30000)
+    let mut end = ""
+    loop {
+        let current = inspect(d, 41)?
+        if text_at(current, "/hold/value/tag") == "InDoubt" {
+            recover(d, current)?
+        }
+        if text_at(current, "/status/tag") == "Completed" {
+            end = take current
+            break
+        }
+        check(!expired(d.c.clock, deadline), "barrier timed out: \(current)")?
+        pause_ms(d.c.clock, 50)
+    }
+    same(at(end, "/job/original"), at(before, "/job/original"), "original")?
+    check(int_at(end, "/quota/free") == Some(3), "free slots \(end)")?
+    check(sent(h, "psp", "charge") == 1, "PSP charge sends")
+}
+
+fn revision(mut d: Desk) -> Result[(), String] waits {
+    let h = share(d.fx.hub)
+    start_desk(mut d, ["--fixture-stop-after-journal"])?
+    let _ = submit(d, 41)?
+    check(wait(h, "finished", 20000), "missing post-Finished barrier")?
+    let before = inspect(d, 41)?
+    stop_desk(mut d, true)?
+    set(h, "leave_barrier")
+    d.image = "workflow-revision"
+    let old = once(d.c, launcher(image(d.c, d.image), []), [], "desk", 15)?
+    check(
+        old.code != 0
+            && std.string.contains(old.err, "activation version")
+            && std.string.contains(
+                old.err,
+                "--hirsel-install",
+            ), "changed image reopened: \(old.code) \(old.err)",
+    )?
+    let install = once(d.c, launcher(image(d.c, d.image), ["--hirsel-install"]), [], "desk", 15)?
+    check(
+        install.code != 0
+            && std.string.contains(install.err, "Unsettled")
+            && std.string.contains(
+                install.err,
+                "/main/charge hold=cut fate=none count=1",
+            ), "install without a decision: \(install.code) \(install.err)",
+    )?
+    check(sent(h, "psp", "") == 1, "PSP sends before install")?
+    let accepted = once(
+        d.c,
+        launcher(image(d.c, d.image), ["--hirsel-install", "--hirsel-held=release"]),
+        [],
+        "desk",
+        15,
+    )?
+    check(accepted.code == 0, "install with release: \(accepted.code) \(accepted.err)")?
+    start_desk(mut d, [])?
+    let end = until_order(d, 41, StatusTag("Completed"), 30)?
+    same(at(end, "/job/run"), at(before, "/job/run"), "run")?
+    check(int_at(end, "/quota/active") == Some(0), "active after install \(end)")?
+    check(sent(h, "psp", "") == 1, "PSP sends after install")
+}
+
+fn workflow(c: Ctx, scenario: String) -> Result[(), String] waits {
+    let mut d = open_desk(c)?
+    let outcome = match scenario {
+        "crash" => crash(mut d),
+        "stale" => stale(mut d),
+        "burst" => burst(mut d),
+        "drift" => drift(mut d),
+        "reconcile" => reconcile(mut d),
+        "unsent" => unsent(mut d),
+        "resend" => resend(mut d),
+        "coalesce" => coalesce(mut d),
+        "ownership" => ownership(mut d),
+        "drain" => drain(mut d),
+        "revision" => revision(mut d),
+        _ => Error("unknown scenario \(scenario)"),
+    }
+    let invariants = violations(d.fx.hub)
+    let closed = close_desk(take d)
+    outcome?
+    invariants?
+    closed
+}

@@ -22,23 +22,30 @@ The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Account
 
 ## Run a marketplace split
 
-Build the native executable above. The loopback launcher needs Python 3 with the
-`cryptography` package. It provisions a separate directory for each of six
-merchant Stores, the checkout and the follower reconciliation Store. Each merchant
-has a distinct JWT audience. The launcher terminates TLS for the granted outbound
-routes on ports 17801 through 17806 and forwards to the merchant writers on ports
-17701 through 17706. The checkout serves its wire API on port 17707.
+The [systems harness](packages/systems-harness) drives the marketplace and the
+workflow fixture as real processes. For each scenario it provisions a separate
+directory for each of six merchant Stores, the checkout and the follower
+reconciliation Store. Each merchant has a distinct JWT audience. The harness
+terminates TLS for the granted outbound routes on ports 17801 through 17806 and
+forwards to the merchant writers on ports 17701 through 17706. The checkout serves
+its wire API on port 17707. The harness reads `build/harness/root` (the absolute
+path of `build/harness`), runs the executables in `build/harness/bin` through the
+`hirsel` profile in `build/harness/exec.hdata`, and writes each run under
+`build/harness/runs`. [The laws workflow](.github/workflows/laws.yml) shows the
+setup.
 
 ```sh
-python3 scripts/marketplace.py build/market
+hirsel test packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel" \
+  --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr -j 1
 ```
 
-In another shell, submit the split with an absolute Unix millisecond deadline.
-The buyer credential in the checkout directory survives restarts.
+In a provisioned checkout directory, submit the split with an absolute Unix
+millisecond deadline. The buyer credential in the checkout directory survives
+restarts.
 
 ```sh
-(cd build/market/checkout && ../../payment-ledger buyer submit 41 1000 30 4102444800000)
-(cd build/market/checkout && ../../payment-ledger buyer status 41)
+payment-ledger buyer submit 41 1000 30 4102444800000
+payment-ledger buyer status 41
 ```
 
 M0 reserves 1,000 cash. M2 reserves headroom for 970 in clearing and M5 for 30
@@ -51,11 +58,11 @@ Store version and its cross-leg journal rows, including sequence keys and comple
 phase receipts. The checkout accepts the provisioned 16-byte buyer credential, presented on the wire as a Bearer token of 32 hex digits.
 The original single-writer command and statement remain available on port 17700.
 
-After stopping the launcher, run `(cd build/market && ../payment-ledger audit)`
-to compare the six follower positions and rows against direct merchant cuts and
-the separate cross-leg posting journals. The result is the number of committed
-leg postings. Run `python3 scripts/verify-marketplace.py` for the native fault
-fixtures on fresh Stores.
+After the writers stop, `payment-ledger audit` in the market directory compares
+the six follower positions and rows against direct merchant cuts and the separate
+cross-leg posting journals. The result is the number of committed leg postings.
+The `market_settle`, `market_refusal` and `market_deadline` laws run it on fresh
+Stores after the settle, refusal and deadline fault fixtures.
 
 ## Build the browser bundle
 
