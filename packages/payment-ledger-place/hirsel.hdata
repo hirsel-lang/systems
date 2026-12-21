@@ -29,7 +29,7 @@ pkg_v1.Package(
                 root: "sha256:c41e8b65f48e5cf4606ba9f2a75f4f9c68877c01c3b6048a98e256bdd6cdfd47",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "a10dd6b52fa8cbb716e0e3dac50b515bd5d22184",
+                    rev: "2103e2b528cd8dd3a42e2906f822a2c0591514b2",
                     reference: None,
                     dir: Some("coordination"),
                 ),
@@ -44,7 +44,7 @@ pkg_v1.Package(
                 root: "sha256:9f11f73100ab31cf77116053db1c108c1ce6c25705af2923a8db78703e939f0b",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "a10dd6b52fa8cbb716e0e3dac50b515bd5d22184",
+                    rev: "2103e2b528cd8dd3a42e2906f822a2c0591514b2",
                     reference: None,
                     dir: Some("effect"),
                 ),
@@ -59,7 +59,7 @@ pkg_v1.Package(
                 root: "sha256:9110b00b1323fa7c6dd77e3444c09f2cf4941061cd5512146c91f4cfe0045786",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "a10dd6b52fa8cbb716e0e3dac50b515bd5d22184",
+                    rev: "2103e2b528cd8dd3a42e2906f822a2c0591514b2",
                     reference: None,
                     dir: Some("inbox"),
                 ),
