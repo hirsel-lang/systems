@@ -90,6 +90,8 @@ const merchant = returned(browser.merchant(state, 0, budget))
 
 Six merchant Places share three simulated hosts. Each action returns new state bytes. Use `overview`, `merchant`, `last_reply`, and `packet_at` to draw the state. Packet endpoints 0–2 identify hosts and 3 identifies the client. A tick flushes each pending batch into a memory segment. Two spill actions move its receipts through local NVMe to remote storage. An idle merchant packs after three ticks. Moving a Place changes its epoch, including when it returns to an earlier host.
 
+`scripts/build-workflow-wasm` and `scripts/verify-workflow.mjs` do the same for the workflow engine, in `build/workflow/`.
+
 The browser runs the production Fleet move kernel against a deterministic head register. The roster, heartbeat health calculation and route advertisements come from `fleet_kernel@1`. Batching, transport, host loss and storage tiers are simulated. All balances, amounts, request IDs and journal ordinals cross the JavaScript boundary as `bigint`.
 
 ## Run the laws
