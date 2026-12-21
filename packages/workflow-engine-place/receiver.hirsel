@@ -39,6 +39,7 @@ fn bind_user(
     Ok(Named(runner.BoundCaller(
         caller: store.Caller(issuer: 3, subject: b"fulfillment"),
         expires_at_ms: None,
+        origin: None,
     )))
 }
 
@@ -424,7 +425,6 @@ pub fn launch(
         Auth,
         (),
     ] = runner.PlaceConfig(
-        startup: None,
         backing: runner.disk_backing(d),
         sizes: take settings,
         selection: Reopen,

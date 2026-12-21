@@ -1,0 +1,35 @@
+name: Laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '50 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@78254a28a9a3fbb594786c99cce86e568c058128
+    with:
+      paths: |-
+        packages/payment-ledger-core
+        packages/payment-ledger-place
+        packages/workflow-engine-core
+        packages/workflow-engine-place
+      tests: |-
+        packages/payment-ledger-core
+        packages/workflow-engine-core
+        packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net
+        packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net
+      floors: >-
+        {"packages/payment-ledger-core": 8,
+         "packages/workflow-engine-core": 8,
+         "packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net": 2,
+         "packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net": 3}

@@ -16,6 +16,7 @@ fn ledger_subject(supplied: Bytes) -> Result[runner.BoundCaller, runner.BindRefu
     Ok(runner.BoundCaller(
         caller: store.Caller(issuer: 2u8, subject: take subject),
         expires_at_ms: None,
+        origin: None,
     ))
 }
 
@@ -64,7 +65,6 @@ fn config(
         mint_steps: runner.DEFAULT_STEPS,
     )
     runner.PlaceConfig(
-        startup: None,
         backing: runner.disk_backing(directory),
         sizes: store.default_settings(),
         selection: take selection,
@@ -355,7 +355,6 @@ fn run_merchant(
                         MerchantGrant,
                         (),
                     ] = runner.PlaceConfig(
-                        startup: None,
                         backing: runner.disk_backing(dir),
                         sizes: market_sizes(),
                         selection: runner.launch_selection(argv) ?=> Usage,
@@ -419,7 +418,7 @@ fn buyer_mint(s: MarketRoutes, _h: CheckoutTables, _input: ()) -> Result[Checkou
 }
 
 fn grant_routes(s: MarketRoutes) -> MarketRoutes {
-    let mut tokens: List[Secret] = list.new()
+    let mut tokens: List[Secret[Bytes]] = list.new()
     for token in s.tokens {
         list.push(mut tokens, secret.share(token))
     }
@@ -451,7 +450,7 @@ fn run_checkout(
     process: Process,
     errors: Stderr,
 ) -> Result[(), Exit] waits {
-    let mut tokens: List[Secret] = list.new()
+    let mut tokens: List[Secret[Bytes]] = list.new()
     for i in 0u64 .. 6u64 {
         let mut file = string.from("token-M")
         string.push(mut file, "\(i)")
@@ -494,7 +493,6 @@ fn run_checkout(
                         )),
                     )
                     let cfg = runner.PlaceConfig(
-                        startup: None,
                         backing: runner.disk_backing(dir),
                         sizes: store.default_settings(),
                         selection: runner.launch_selection(argv) ?=> Usage,

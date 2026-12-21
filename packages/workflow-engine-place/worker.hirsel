@@ -42,7 +42,14 @@ fn resolver(
     limits.waiters_max = 1
     limits.redirects = Return
     let pool = result
-        .unwrap(std.http_client.pool(i.net, i.clock, i.tasks, Roots(clone(i.pem)), limits))
+        .unwrap(std.http_client.pool(
+        i.net,
+        i.clock,
+        i.tasks,
+        Roots(clone(i.pem)),
+        PublicWeb1,
+        limits,
+    ))
     let mut r = effect.place.resolver(i.clock, 30000)
     for route in [(clone(a) : effect.place.PlaceRef), (clone(b) : effect.place.PlaceRef)] {
         let mut path = string.from("/")

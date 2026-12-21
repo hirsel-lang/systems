@@ -201,6 +201,7 @@ fn caller(
     Ok(Named(runner.BoundCaller(
         caller: store.Caller(issuer: 2, subject: b"fulfillment"),
         expires_at_ms: None,
+        origin: None,
     )))
 }
 
@@ -300,7 +301,6 @@ pub fn main(
                         operator_key: clone(key),
                     )
                     let cfg = runner.PlaceConfig(
-                        startup: None,
                         backing: runner.disk_backing(directory),
                         sizes: store.default_settings(),
                         selection: runner.launch_selection(argv) ?=> Usage,

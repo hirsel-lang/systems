@@ -2,7 +2,7 @@ type CheckoutTables: shareable + send {
     triggers: runner.triggers.Tables,
     steps: runner.steps.Tables,
     workers: coordination.delivery.Tables,
-    orders: coordination.reservation.Orders
+    orders: coordination.coordination.reservation.Orders
 }
 
 fn checkout_schema(mut d: store.Declare) -> Result[CheckoutTables, store.Error] {
@@ -13,7 +13,7 @@ fn checkout_schema(mut d: store.Declare) -> Result[CheckoutTables, store.Error] 
         triggers: take t,
         steps: take s,
         workers: take w,
-        orders: coordination.reservation.declare_orders(mut d)?,
+        orders: coordination.coordination.reservation.declare_orders(mut d)?,
     ))
 }
 
@@ -22,7 +22,7 @@ type MarketRoutes: send {
     net: Net,
     tasks: Tasks,
     buyer: runner.Caller,
-    tokens: List[Secret]
+    tokens: List[Secret[Bytes]]
 }
 
 type CheckoutGrant: send = Buyer(runner.Caller) | Delivery(runner.TriggerContext, MarketRoutes)
@@ -43,12 +43,19 @@ fn expiration(
     mut tx: store.Tx,
     h: CheckoutTables,
     caller: runner.Caller,
-    take id: coordination.reservation.OrderId,
+    take id: coordination.coordination.reservation.OrderId,
 ) -> Result[(), ()] {
     if caller.issuer != 0 || caller.subject != b"supervisor" {
         return Error(())
     }
-    coordination.reservation.deadline(mut tx, h.orders, h.workers, worker_targets(), id) ?=> |_| ()
+    coordination.coordination.reservation.deadline(
+        mut tx,
+        h.orders,
+        h.workers,
+        worker_targets(),
+        id,
+    )
+        ?=> |_| ()
     Ok(())
 }
 
@@ -75,7 +82,13 @@ fn supervise(
 }
 
 fn fold(mut tx: store.Tx, h: CheckoutTables, ack: coordination.delivery.Ack) -> Result[(), ()] {
-    coordination.reservation.acknowledge(mut tx, h.orders, h.workers, worker_targets(), ack)
+    coordination.coordination.reservation.acknowledge(
+        mut tx,
+        h.orders,
+        h.workers,
+        worker_targets(),
+        ack,
+    )
         ?=> |_| ()
     Ok(())
 }
@@ -103,7 +116,14 @@ fn deliver(
     limits.conns_max = 1
     limits.waiters_max = 1
     let pool = result
-        .unwrap(std.http_client.pool(routes.net, routes.clock, routes.tasks, System, limits))
+        .unwrap(std.http_client.pool(
+        routes.net,
+        routes.clock,
+        routes.tasks,
+        System,
+        PublicWeb1,
+        limits,
+    ))
     let client = std.http_client.handle(pool)
     let mut base = string.from("https://127.0.0.1:")
     string.push(mut base, "\(17801 + (int.widen(shard) : u64))")
@@ -156,7 +176,7 @@ fn admit(
         req.expires_at,
     )?
     let timer = result.unwrap(runner.triggers.transact(code.describe(expiration)))
-    let saved = coordination.reservation.submit(
+    let saved = coordination.coordination.reservation.submit(
         mut tx,
         h.orders,
         h.workers,
@@ -170,9 +190,9 @@ fn admit(
         coreledger.split.routes(),
         16,
         250,
-        fn(name: Bytes) -> Option[coordination.reservation.Address] {
+        fn(name: Bytes) -> Option[coordination.coordination.reservation.Address] {
             let place = result.unwrap(string.from_utf8(clone(name)))
-            Some(coordination.reservation.Address(
+            Some(coordination.coordination.reservation.Address(
                 send_to: effect.place.PlaceRef(place: string.from(place), operation: "receive"),
                 lookup: effect.place.PlaceRef(place: string.from(place), operation: "lookup"),
             ))
@@ -190,10 +210,10 @@ fn order_status(
 ) -> Result[reservation.order.Order, ()] {
     let Some(
         saved,
-    ) = coordination.reservation.checkout(
+    ) = coordination.coordination.reservation.checkout(
         tx,
         h.orders,
-        coordination.reservation.OrderId(coordinator: b"checkout", order_id: id),
+        coordination.coordination.reservation.OrderId(coordinator: b"checkout", order_id: id),
     )
         ?=> |_| () else {
         return Error(())

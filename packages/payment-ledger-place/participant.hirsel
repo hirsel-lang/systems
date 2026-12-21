@@ -1,7 +1,7 @@
 type Participant: shareable + send {
     identity: Bytes,
     holds: store.Table[Bytes, reservation.Account],
-    reservations: coordination.reservation.Tables,
+    reservations: coordination.coordination.reservation.Tables,
     journal: store.SeqTable[reservation.Receipt],
     evidence: store.Table[Bytes, reservation.Row]
 }
@@ -31,7 +31,7 @@ fn participant_schema(mut d: store.Declare, shard: u32) -> Result[Tables, store.
         .market = Some(Participant(
         identity: coreledger.split.participant(shard),
         holds: store.finish(mut d, take holds)?,
-        reservations: coordination.reservation.declare_tables(mut d)?,
+        reservations: coordination.coordination.reservation.declare_tables(mut d)?,
         journal: store.finish_seq(mut d, take journal)?,
         evidence: evidence_table(mut d)?,
     ))
@@ -119,7 +119,7 @@ fn receive(
     let Some(p) = view h.market else {
         return Error(())
     }
-    let receipt = coordination.reservation.accept(
+    let receipt = coordination.coordination.reservation.accept(
         mut tx,
         p.reservations,
         proof,
@@ -172,7 +172,10 @@ fn lookup(
     let Some(p) = view h.market else {
         return Error(())
     }
-    Ok(coordination.reservation.lookup(tx, p.reservations, proof, p.identity, cmd) ?=> |_| ())
+    Ok(
+        coordination.coordination.reservation.lookup(tx, p.reservations, proof, p.identity, cmd)
+            ?=> |_| (),
+    )
 }
 
 fn endpoint(op: String, path: String) -> coordination.delivery.EndpointPolicy {
