@@ -332,11 +332,12 @@ fn register(mut r: runner.Registry[Auth, Tables]) -> Result[(), runner.RegisterE
 
 fn http_config() -> std.http.Config {
     std.http.Config(
-        sockets_max: 2u64,
-        http_max: 2u64,
+        // The engine holds up to three charges open at once, plus a status probe.
+        sockets_max: 4u64,
+        http_max: 4u64,
         upgrades_max: 0u64,
-        conns_max: 2u64,
-        ip_sockets_max: 2u64,
+        conns_max: 4u64,
+        ip_sockets_max: 4u64,
         refuse_max: 1u64,
         refuse_ms: 1000u64,
         inbox_cap: 8u64,
@@ -410,7 +411,7 @@ pub fn launch(
         fallback: None,
         http: http_config(),
         err,
-        relay: runner.RelayConfig(http_max: 2, sends_max: 2, positions_max: 2, arg_max: 262144),
+        relay: runner.RelayConfig(http_max: 4, sends_max: 2, positions_max: 2, arg_max: 262144),
         server_bytes: Some(50331648),
         state_bytes: Some(4194304),
         request_bytes: Some(1048576),

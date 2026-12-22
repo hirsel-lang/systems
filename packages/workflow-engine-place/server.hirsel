@@ -300,9 +300,13 @@ pub fn main(
                         fixture: Normal,
                         operator_key: clone(key),
                     )
+                    // Bounded Store limits leave the rest of the grant to concurrent worker attempts.
+                    let mut sizes = store.default_settings()
+                    sizes.limits = Some(store.small_place_limits())
+                    sizes.resident_limit = Some(16777216)
                     let cfg = runner.PlaceConfig(
                         backing: runner.disk_backing(directory),
-                        sizes: store.default_settings(),
+                        sizes: take sizes,
                         selection: runner.launch_selection(argv) ?=> Usage,
                         place: code.describe(register),
                         n_place: 16777216,
