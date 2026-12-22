@@ -31,11 +31,12 @@ forwards to the merchant writers on ports 17701 through 17706. The checkout serv
 its wire API on port 17707. The harness reads `build/harness/root` (the absolute
 path of `build/harness`), runs the executables in `build/harness/bin` through the
 `hirsel` profile in `build/harness/exec.hdata`, and writes each run under
-`build/harness/runs`. [The laws workflow](.github/workflows/laws.yml) shows the
-setup.
+`build/harness/runs`. Only the owner can open a run directory or read the keys
+and tokens in it, which the harness checks through the `find` profile.
+[The laws workflow](.github/workflows/laws.yml) shows the setup.
 
 ```sh
-hirsel test packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel" \
+hirsel test packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" \
   --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr -j 1
 ```
 

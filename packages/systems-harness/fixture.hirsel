@@ -102,7 +102,7 @@ fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
         let dir = "receivers/\(name)"
         mkdir(c, dir)?
         let token = hex(random_bytes(c.random, 32))
-        put(c, "\(dir)/fixture-bearer", string.as_bytes(token))?
+        put_secret(c, "\(dir)/fixture-bearer", string.as_bytes(token))?
         let log = "\(dir)/server.log"
         let mut s = spawn(
             c,

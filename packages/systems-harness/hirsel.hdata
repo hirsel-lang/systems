@@ -16,7 +16,7 @@ pkg_v1.Package(
         sources: [("laws.hirsel", "main")],
         grants: [
             Dir("build/harness"),
-            Exec(policy: "build/harness/exec.hdata", profiles: ["hirsel"]),
+            Exec(policy: "build/harness/exec.hdata", profiles: ["hirsel", "find"]),
             Clock,
             Random,
             Tasks,

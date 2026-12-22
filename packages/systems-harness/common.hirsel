@@ -6,7 +6,8 @@ type Ctx: send {
     random: Random,
     tasks: Tasks,
     home: String,
-    run: String
+    run: String,
+    files: Dir
 }
 
 type Service {
@@ -37,12 +38,15 @@ fn context(
     let mut home = ""
     std.file.read_string(root, mut home, "root")
         ?=> |_| "build/harness/root is missing; run the laws setup"
-    let run = "runs/\(scenario)-\(host.wall_ms(clock))"
     match host.mkdir(root, "runs") {
         Ok(_) | Error(Exists) => {},
         Error(_) => return Error("cannot create runs"),
     }
-    host.mkdir(root, run) ?=> |_| "cannot create \(run)"
+    let runs = std.dir.narrow(root, "runs") ?=> |_| "cannot open runs"
+    let prefix = "\(scenario)-\(host.wall_ms(clock))-"
+    let mut name = string.with_capacity(string.byte_len(prefix) + host.TEMP_NAME_SPARE_BYTES)
+    string.push(mut name, prefix)
+    let files = std.dir.create_temp(runs, mut name) ?=> |_| "cannot create the run directory"
     Ok(Ctx(
         root: root,
         x: x,
@@ -51,7 +55,8 @@ fn context(
         random: random,
         tasks: tasks,
         home: clone(string.trim_ascii(home)),
-        run: take run,
+        run: "runs/\(name)",
+        files: files,
     ))
 }
 
@@ -90,6 +95,31 @@ fn mkdir(c: Ctx, sub: String) -> Result[(), String] waits {
 fn put(c: Ctx, sub: String, data: Bytes) -> Result[(), String] waits {
     std.file.write(c.root, "\(c.run)/\(sub)", data) ?=> |_| "cannot write \(sub)"
     Ok(())
+}
+
+// Only the owner can read the file, from its creation until it has its final name.
+fn put_secret(c: Ctx, sub: String, data: Bytes) -> Result[(), String] waits {
+    let mut temp = string.with_capacity(7 + host.TEMP_NAME_SPARE_BYTES)
+    string.push(mut temp, "secret-")
+    let mut file = std.file.create_temp(c.files, mut temp) ?=> |_| "cannot create \(sub)"
+    std.file.write_all(mut file, data) ?=> |_| "cannot write \(sub)"
+    host.close(take file) ?=> |_| "cannot close \(sub)"
+    host.rename(c.files, temp, sub) ?=> |_| "cannot install \(sub)"
+    Ok(())
+}
+
+fn owner_only(c: Ctx, secrets: List[String]) -> Result[(), String] waits {
+    let mut argv: List[Bytes] = [b"."]
+    let mut want = "700 .\n"
+    for sub in secrets {
+        list.push(mut argv, clone(string.as_bytes(sub)))
+        string.push(mut want, "600 \(sub)\n")
+    }
+    for word in ["-maxdepth", "0", "-printf", "%m %p\\n"] {
+        list.push(mut argv, clone(string.as_bytes(word)))
+    }
+    let seen = once_as(c, "find", take argv, [], "", 10)?
+    check(seen.code == 0 && seen.out == want, "secret modes: \(seen.out)\(seen.err)")
 }
 
 fn get(c: Ctx, sub: String) -> Result[String, String] waits {
@@ -262,8 +292,19 @@ fn once(
     cwd: String,
     seconds: u64,
 ) -> Result[Ran, String] waits {
+    once_as(c, "hirsel", take argv, env, cwd, seconds)
+}
+
+fn once_as(
+    c: Ctx,
+    program: String,
+    take argv: List[Bytes],
+    env: List[(String, Bytes)],
+    cwd: String,
+    seconds: u64,
+) -> Result[Ran, String] waits {
     let launch = Launch(
-        program: "hirsel",
+        program: string.from(program),
         args: take argv,
         env: clone(env),
         dir: "work",

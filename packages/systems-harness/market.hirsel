@@ -65,7 +65,7 @@ fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] waits {
         ?=> |_| "cannot make the token key"
     let jwks = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"session\",\"alg\":\"EdDSA\",\"x\":\"\(b64url(public))\"}]}"
     if !exists(c, "checkout/buyer.key") {
-        put(c, "checkout/buyer.key", random_bytes(c.random, 16))?
+        put_secret(c, "checkout/buyer.key", random_bytes(c.random, 16))?
     }
     let signer = std.jwt.signer_with_kid(std.jwt.signer(EdDsa, c.random, take key), "session")
     let exp = now / 1000 + 3500
@@ -82,7 +82,7 @@ fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] waits {
             if sub == "buyer" {
                 list.push(mut buyers, take token)
             } else {
-                put(c, "checkout/token-M\(i)", string.as_bytes(token))?
+                put_secret(c, "checkout/token-M\(i)", string.as_bytes(token))?
             }
         }
     }
@@ -582,7 +582,7 @@ fn market_body(mut m: Market) -> Result[(), String] waits {
         }
     if scenario == "settle" {
         mkdir(c, "unprovisioned")?
-        put(c, "unprovisioned/buyer.key", random_bytes(c.random, 16))?
+        put_secret(c, "unprovisioned/buyer.key", random_bytes(c.random, 16))?
         let attempt = once(
             c,
             launcher(ledger(c), ["buyer", "submit", "99", "1000", "30", "\(expiry)"]),
@@ -698,6 +698,14 @@ fn marketplace(c: Ctx, scenario: String) -> Result[(), String] waits {
     let closed = close_market(take m)
     outcome?
     closed?
+    let mut secrets: List[String] = ["checkout/buyer.key"]
+    for i in 0u64 .. 6 {
+        list.push(mut secrets, "checkout/token-M\(i)")
+    }
+    if scenario == "settle" {
+        list.push(mut secrets, "unprovisioned/buyer.key")
+    }
+    owner_only(c, secrets)?
     let audit = once(c, launcher(ledger(c), ["audit"]), env, "", 30)?
     check(audit.code == 0, "audit: \(audit.err)")?
     let posts = num(canon(audit.err)?, "")?

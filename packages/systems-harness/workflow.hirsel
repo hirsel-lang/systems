@@ -20,9 +20,9 @@ fn open_desk(c: Ctx) -> Result[Desk, String] waits {
     mkdir(c, "desk")?
     mkdir(c, "receivers")?
     let operator = random_bytes(c.random, 16)
-    put(c, "desk/operator-key", operator)?
+    put_secret(c, "desk/operator-key", operator)?
     let bearer = hex(random_bytes(c.random, 32))
-    put(c, "desk/fixture-bearer", string.as_bytes(bearer))?
+    put_secret(c, "desk/fixture-bearer", string.as_bytes(bearer))?
     let fx = open_fixture(c, bearer)?
     Ok(Desk(
         c: clone(c),
@@ -594,5 +594,10 @@ fn workflow(c: Ctx, scenario: String) -> Result[(), String] waits {
     let closed = close_desk(take d)
     outcome?
     invariants?
-    closed
+    closed?
+    let mut secrets: List[String] = ["desk/operator-key", "desk/fixture-bearer"]
+    for name in names() {
+        list.push(mut secrets, "receivers/\(name)/fixture-bearer")
+    }
+    owner_only(c, secrets)
 }
