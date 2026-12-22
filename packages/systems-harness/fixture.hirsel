@@ -183,15 +183,27 @@ fn fixture_front(take job: FixtureFront) waits {
     let mut l = take listener
     let mut conns: List[Task[()]] = list.new()
     while !flag(st.hub, "stop") {
-        if let Ok((take socket, _)) = host.accept(mut l, after_ms(st.clock, 200)) {
-            let job = Receipt(
-                socket: take socket,
-                server: std.https.share(server),
-                station: station(st),
-                bearer: clone(bearer),
-            )
-            list.push(mut conns, task.spawn(tasks, bytes 8388608, take job, serve_receipt))
+        // Seven receipts fill this task's bytes. Later peers wait in the listen backlog.
+        if list.len(conns) < 7 {
+            if let Ok((take socket, _)) = host.accept(mut l, after_ms(st.clock, 200)) {
+                let job = Receipt(
+                    socket: take socket,
+                    server: std.https.share(server),
+                    station: station(st),
+                    bearer: clone(bearer),
+                )
+                list.push(mut conns, task.spawn(tasks, bytes 8388608, take job, serve_receipt))
+            }
+        } else {
+            pause_ms(st.clock, 5)
         }
+        let mut live: List[Task[()]] = list.new()
+        while let Some(take t) = list.pop(mut conns) {
+            if let Error(take running) = task.try_join(take t) {
+                list.push(mut live, take running)
+            }
+        }
+        conns = take live
     }
     while let Some(take t) = list.pop(mut conns) {
         let _ = task.join(take t)
