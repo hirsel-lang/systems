@@ -18,6 +18,42 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
+      required: |-
+        hirsel.ai/payment_ledger_core@1/world/checkout_takeover_and_credit_replay
+        hirsel.ai/payment_ledger_core@1/world/cold_receipts_survive_packing
+        hirsel.ai/payment_ledger_core@1/world/epoch_survives_round_trip
+        hirsel.ai/payment_ledger_core@1/world/failover_preserves_every_posting
+        hirsel.ai/payment_ledger_core@1/world/local_credit_respects_refund_capacity
+        hirsel.ai/payment_ledger_core@1/world/retry_fixes_the_first_outcome
+        hirsel.ai/payment_ledger_core@1/world/split_refusal_and_deadline_refund
+        hirsel.ai/payment_ledger_core@1/world/transfer_conserves_minor_units
+        hirsel.ai/workflow_engine_core@1/laws/burst_and_conflict
+        hirsel.ai/workflow_engine_core@1/laws/checker_rejects_corrupted_evidence
+        hirsel.ai/workflow_engine_core@1/laws/crashed_charge_uses_original_receipt
+        hirsel.ai/workflow_engine_core@1/laws/deadline_and_decline_retire_slots
+        hirsel.ai/workflow_engine_core@1/laws/missing_dispatch_run_or_drain_fails_the_cut
+        hirsel.ai/workflow_engine_core@1/laws/redrive_preserves_warehouse_and_original_key
+        hirsel.ai/workflow_engine_core@1/laws/stale_snapshot_and_request_hold
+        hirsel.ai/workflow_engine_core@1/schedules/bounded_two_job_schedules
+        hirsel.ai/payment_ledger_place@1/main/live_statement_and_reopened_retry
+        hirsel.ai/payment_ledger_place@1/main/six_merchant_follower_cuts
+        hirsel.ai/workflow_engine_place@1/main/charge_fingerprint_uses_installed_callback_identity
+        hirsel.ai/workflow_engine_place@1/main/operator_scope
+        hirsel.ai/workflow_engine_place@1/main/reopen_admission_prepare_confirm_and_fold
+        hirsel.ai/systems_harness@1/main/market_settle
+        hirsel.ai/systems_harness@1/main/market_refusal
+        hirsel.ai/systems_harness@1/main/market_deadline
+        hirsel.ai/systems_harness@1/main/workflow_crash
+        hirsel.ai/systems_harness@1/main/workflow_stale
+        hirsel.ai/systems_harness@1/main/workflow_burst
+        hirsel.ai/systems_harness@1/main/workflow_drift
+        hirsel.ai/systems_harness@1/main/workflow_reconcile
+        hirsel.ai/systems_harness@1/main/workflow_coalesce
+        hirsel.ai/systems_harness@1/main/workflow_ownership
+        hirsel.ai/systems_harness@1/main/workflow_drain
+        hirsel.ai/systems_harness@1/main/workflow_unsent
+        hirsel.ai/systems_harness@1/main/workflow_resend
+        hirsel.ai/systems_harness@1/main/workflow_revision
       paths: |-
         packages/payment-ledger-core
         packages/payment-ledger-place
