@@ -267,7 +267,11 @@ fn once(
         args: take argv,
         env: clone(env),
         dir: "work",
-        path: "\(c.run)/\(cwd)",
+        path: if cwd == "" {
+            clone(c.run)
+        } else {
+            "\(c.run)/\(cwd)"
+        },
         io: Streams(stdin: Discard, stdout: Piped, stderr: Piped),
     )
     let o = std.exec.output(

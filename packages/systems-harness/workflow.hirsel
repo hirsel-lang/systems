@@ -82,7 +82,7 @@ fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] wai
     let env: List[
         (String, Bytes),
     ] = [("WF_AUTH", clone(string.as_bytes(hex(string.as_bytes(hex(d.operator))))))]
-    let ran = once(d.c, take argv, env, ".", 25)?
+    let ran = once(d.c, take argv, env, "", 25)?
     if ran.code != 0 {
         return Error("\(name): \(ran.err) \(ran.out)")
     }
