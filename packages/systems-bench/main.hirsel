@@ -1,0 +1,97 @@
+// The decisions both Places and the browser call, without a Store. The rows named `bare` do the
+// least work that gives the same answer.
+
+type Request = coreledger.ledger.Request
+
+type Receipt = coreledger.ledger.Receipt
+
+type Book = coreledger.ledger.Book
+
+fn request(i: u64) -> Request {
+    coreledger.ledger.Request(
+        request_id: i,
+        debit: int.narrow(i % 2),
+        credit: int.narrow(1 - i % 2),
+        amount: 1,
+    )
+}
+
+fn bare_transfer(mut book: Book, r: Request) -> u64 {
+    let debit: u64 = int.widen(r.debit)
+    let credit: u64 = int.widen(r.credit)
+    if r.amount <= 0 || debit == credit || r.amount > book.balances[debit] {
+        fail("refused")
+    }
+    book.balances[debit] -= r.amount
+    book.balances[credit] += r.amount
+    book.posted += 1
+    book.posted - 1
+}
+
+fn posted(d: coreledger.ledger.Decision) -> u64 {
+    match d {
+        New(r) => match r.outcome {
+            Posted(n) => n,
+            _ => fail("declined"),
+        },
+        _ => fail("not a new posting"),
+    }
+}
+
+fn order(script: workflow_engine_core.world.Script) -> u64 {
+    let mut w = workflow_engine_core.world.init(script)
+    loop {
+        let before = w.tick
+        workflow_engine_core.world.step(mut w)
+        if w.tick == before {
+            break
+        }
+    }
+    assert(w.jobs[0].work == Done && w.pool.free == 3)
+    w.tick
+}
+
+fn run(label: String, count: u64) -> u64 {
+    let mut book = coreledger.ledger.opening()
+    let mut sum = 0u64
+    let terms = workflow_engine_core.fulfillment.terms(41)
+    let block = workflow_engine_core.fulfillment.encode(terms)
+    let saved = coreledger.ledger.Receipt(request: request(7), outcome: Posted(3))
+    for i in 0u64 .. count {
+        sum += match label {
+            "bare-transfer" => bare_transfer(mut book, request(i)),
+            "ledger-post" => posted(coreledger.ledger.decide(mut book, request(i), None)),
+            "ledger-held" => posted(coreledger.ledger.decide_with_holds(
+                mut book,
+                request(i),
+                None,
+                10,
+            )),
+            "ledger-replay" => match coreledger.ledger.decide(
+                mut book,
+                request(7),
+                Some(clone(saved)),
+            ) {
+                Cached(_) => 1,
+                _ => fail("the retry was not answered from its receipt"),
+            },
+            "bare-sha256" => int.widen(std.sha256.hash(block)[0]),
+            "order-fingerprint" => int.widen(
+                workflow_engine_core.fulfillment.fingerprint(terms, b"charge")[0],
+            ),
+            "order-settled" => order(Happy),
+            _ => fail("unknown row"),
+        }
+    }
+    assert(coreledger.ledger.conserved(book))
+    sum
+}
+
+pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), WriteError] waits {
+    let label = option.unwrap(args.get(argv, 0))
+    let count: u64 = result.unwrap(int.parse(option.unwrap(args.get(argv, 1))))
+    let from = host.mono_ns(clock)
+    let sum = run(label, count)
+    let took = host.mono_ns(clock) - from
+    stdout.write(out, "\(label) \(count) \(took / count) ns (\(sum))\n")
+}

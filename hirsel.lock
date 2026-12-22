@@ -148,6 +148,13 @@ pkg_v1.Lock(
             kind: Toolchain,
             edges: ["runner@1", "std@1", "store@1"],
         )),
+        ("local/systems_bench@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "packages/systems-bench",
+            ),
+            edges: ["hirsel.ai/payment_ledger_core@1", "hirsel.ai/workflow_engine_core@1", "std@1"],
+        )),
         ("reservation@1", LockRow(
             kind: Toolchain,
             edges: ["std@1"],
