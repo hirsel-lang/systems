@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@d79357e1803a2e467b1b305fddef380dac0c26b2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       paths: |-
         packages/payment-ledger-core
@@ -41,15 +41,28 @@ jobs:
         cp -R hirsel.hdata hirsel.lock packages "$revision/"
         sed -i 's/fail("charge issuer")/fail("revised charge issuer check")/' "$revision/packages/workflow-engine-place/worker.hirsel"
         place "$revision" packages/workflow-engine-place workflow-revision.exe workflow-revision
+      # The harness scenarios share fixed ports, so each has its own line: the gate runs lines in turn.
       tests: |-
         packages/payment-ledger-core
         packages/workflow-engine-core
         packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net
         packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net
-        packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr -j 1
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/market_settle --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/market_refusal --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/market_deadline --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_crash --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_stale --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_burst --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_drift --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_reconcile --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_coalesce --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_ownership --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_drain --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_unsent --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_resend --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        packages/systems-harness --exact hirsel.ai/systems_harness@1/main/workflow_revision --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
       floors: >-
         {"packages/payment-ledger-core": 8,
          "packages/workflow-engine-core": 8,
          "packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net": 2,
-         "packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net": 3,
-         "packages/systems-harness --grant Dir --grant \"Exec=build/harness/exec.hdata hirsel,find\" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr -j 1": 14}
+         "packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net": 3}
