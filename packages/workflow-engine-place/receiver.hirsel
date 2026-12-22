@@ -411,7 +411,7 @@ pub fn launch(
         fallback: None,
         http: http_config(),
         err,
-        relay: runner.RelayConfig(http_max: 4, sends_max: 2, positions_max: 2, arg_max: 262144),
+        relay: runner.RelayConfig(http_max: 4, sends_max: 4, positions_max: 4, arg_max: 262144),
         server_bytes: Some(50331648),
         state_bytes: Some(4194304),
         request_bytes: Some(1048576),
