@@ -431,12 +431,13 @@ fn sent(h: Hub, name: String, op: String) -> u64 waits {
     list.len(calls_of(h, name, op))
 }
 
-fn distinct_sends(h: Hub, name: String, op: String) -> u64 waits {
+/// The number of different values in one column of the recorded calls.
+fn distinct(calls: List[String], index: u64) -> u64 {
     let mut seen: List[String] = list.new()
-    for row in calls_of(h, name, op) {
-        let pair = "\(column(row, 1))\t\(column(row, 3))"
-        if !list.contains(seen, pair) {
-            list.push(mut seen, take pair)
+    for row in calls {
+        let value = column(row, index)
+        if !list.contains(seen, value) {
+            list.push(mut seen, take value)
         }
     }
     list.len(seen)

@@ -256,7 +256,11 @@ fn crash(mut d: Desk) -> Result[(), String] waits {
     let _ = call(d, "redrive", ["--arg", "[41,\(generation)]"])?
     same(at(repaired, "/targets/2/wire_key"), at(analytics, "/wire_key"), "analytics key")?
     for target in ["analytics", "receipt_email"] {
-        check(distinct_sends(h, target, "receive") == 1, "\(target) changed its command or key")?
+        // A resend repeats the command under its own key: the receiver keeps a refusal
+        // under the key it answered, and its receipts allow one effect.
+        let calls = calls_of(h, target, "receive")
+        check(distinct(calls, 3) == 1, "\(target) changed its command")?
+        check(distinct(calls, 1) == list.len(calls), "\(target) reused a transport key")?
     }
     check(sent(h, "analytics", "receive") == 4, "analytics sends after redrive")?
     check(sent(h, "warehouse", "receive") == 1, "warehouse sends after redrive")?
@@ -442,7 +446,9 @@ fn resend(mut d: Desk) -> Result[(), String] waits {
         ops_of(h, "psp")
             == ["charge", "status", "charge"], "PSP traffic \(joined(ops_of(h, "psp")))",
     )?
-    check(distinct_sends(h, "psp", "charge") == 1, "resend changed the command or key")?
+    let charges = calls_of(h, "psp", "charge")
+    check(distinct(charges, 3) == 1, "resend changed the command")?
+    check(distinct(charges, 1) == 1, "resend changed the key")?
     check(effects(h, "psp") == 1, "PSP effects")
 }
 

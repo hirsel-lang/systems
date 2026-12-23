@@ -31,9 +31,9 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/coordination@1", LockRow(
             kind: Published(
-                version: "1.1.0",
-                root: "sha256:8df822016553589e2dfc69127cf08bc50e3c46e29ce8fb7c85d69cab3518ff20",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "0effb18a7402fa404f24179c8b53f83fa8b15473", dir: Some("coordination")),
+                version: "1.2.0",
+                root: "sha256:4c32a069da4901b9540ef0c718fd71aa67f196d83bf8d004149c24d37a0ab4c6",
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("coordination")),
             ),
             edges: ["hirsel.ai/effect@1", "hirsel.ai/inbox@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"],
         )),
@@ -41,22 +41,22 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.3",
                 root: "sha256:9f11f73100ab31cf77116053db1c108c1ce6c25705af2923a8db78703e939f0b",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "0effb18a7402fa404f24179c8b53f83fa8b15473", dir: Some("effect")),
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("effect")),
             ),
             edges: ["runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/h2@4", LockRow(
             kind: Published(
-                version: "4.3.4",
-                root: "sha256:e7562599686e0cc09f5ef0371031f6899cd5af565ad78abb4a5ea19e2acdf6b8",
+                version: "4.4.2",
+                root: "sha256:afa834dfdf39719507c6a73c63a20b103f0738ba191b8878f94641df28894ef1",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/http_wire@1", "std@1"],
         )),
         ("hirsel.ai/h3@1", LockRow(
             kind: Published(
-                version: "1.0.19",
-                root: "sha256:785d12173c4a3bfd9b65074739a0af60e6adb9887b6a79ecf0409f4589a1b018",
+                version: "1.0.25",
+                root: "sha256:a87cb4d06040e566db9ab43656efe999dce014583220c7dfca98f589c68b8da0",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/http_wire@1", "hirsel.ai/quic@1", "std@1"],
@@ -73,7 +73,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.3",
                 root: "sha256:9110b00b1323fa7c6dd77e3444c09f2cf4941061cd5512146c91f4cfe0045786",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "0effb18a7402fa404f24179c8b53f83fa8b15473", dir: Some("inbox")),
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("inbox")),
             ),
             edges: ["hirsel.ai/effect@1", "runner@1", "std@1", "store@1"],
         )),
@@ -109,8 +109,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
-                version: "1.9.7",
-                root: "sha256:c6726f8be58bb3dc60c5ac2c55dc5edfebfae326fe592c4a27280f1d4e3a4db3",
+                version: "1.9.28",
+                root: "sha256:703ce27ec82303c6caddf20c0e508c5411d74fbee399862df82c605c5204666a",
                 source: Via("hirsel.ai/h3@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/multipath@1", "hirsel.ai/path_keys@1", "std@1"],
