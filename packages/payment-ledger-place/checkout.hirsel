@@ -253,8 +253,7 @@ fn print_reply[A: codec](out: Stderr, value: A) -> Result[(), Exit] waits {
     let invalid = Exit(status: 1u8)
     let format: std.json.Format[A] = std.json.typed() ?=> |_| invalid
     let mut line = string.new()
-    let mut scratch: Bytes = list.new()
-    std.json.push_typed(mut line, format, value, mut scratch) ?=> |_| invalid
+    std.json.push_typed(mut line, format, value) ?=> |_| invalid
     string.push(mut line, "\n")
     let _ = stderr.write(out, line) ?=> |_| invalid
     Ok(())
