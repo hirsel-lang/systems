@@ -33,7 +33,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.2.0",
                 root: "sha256:4c32a069da4901b9540ef0c718fd71aa67f196d83bf8d004149c24d37a0ab4c6",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("coordination")),
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "5680eb5454826ae743138bbf50bf52541f07695a", dir: Some("coordination")),
             ),
             edges: ["hirsel.ai/effect@1", "hirsel.ai/inbox@1", "jwtbind@1", "reservation@1", "runner@1", "std@1", "store@1"],
         )),
@@ -41,7 +41,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.3",
                 root: "sha256:9f11f73100ab31cf77116053db1c108c1ce6c25705af2923a8db78703e939f0b",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("effect")),
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "5680eb5454826ae743138bbf50bf52541f07695a", dir: Some("effect")),
             ),
             edges: ["runner@1", "std@1", "store@1"],
         )),
@@ -73,7 +73,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.3",
                 root: "sha256:9110b00b1323fa7c6dd77e3444c09f2cf4941061cd5512146c91f4cfe0045786",
-                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "14b9cf2b6079c7746de518df5943b5e3becf2037", dir: Some("inbox")),
+                source: Git(url: "https://github.com/hirsel-lang/durable", rev: "5680eb5454826ae743138bbf50bf52541f07695a", dir: Some("inbox")),
             ),
             edges: ["hirsel.ai/effect@1", "runner@1", "std@1", "store@1"],
         )),
