@@ -477,7 +477,7 @@ fn delivered(mut tx: store.Tx, h: Tables, ack: coordination.delivery.Ack) -> Res
                     h.triggers,
                     entries(),
                     result.unwrap(runner.triggers.transact(code.describe(supervise))),
-                    take wake,
+                    wake,
                     At(due),
                 ))
             }
