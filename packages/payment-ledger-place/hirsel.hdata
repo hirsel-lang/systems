@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/payment_ledger_place",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.5.2",
     charge: ChargeV1,
     sources: [
@@ -81,10 +81,10 @@ pkg_v1.Package(
             Process,
             Stderr,
             Telemetry,
-            Net(Listen(cidr: "127.0.0.1/32", first_port: 17700, last_port: 17707)),
-            Net(Connect(cidr: "127.0.0.1/32", first_port: 17707, last_port: 17806)),
+            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
             Net(Resolve("127.0.0.1")),
-            Net(Tls("127.0.0.1 17801-17806 System")),
+            Net(Tls("127.0.0.1 1-65535 System")),
         ]),
     )),
     tests: Some(Tests(

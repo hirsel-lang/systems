@@ -31,7 +31,7 @@ fn start_place(
     net: Net,
     trace_sink: Telemetry,
 ) -> Serving waits {
-    let mut cfg = config(dir, net, clock, random, tasks, trace_sink, Reopen, 0)
+    let mut cfg = config(dir, net, clock, random, tasks, trace_sink, Reopen)
     cfg.session.n_pool = 4194304
     cfg.sizes.resident_limit = Some(1048576)
     cfg.sizes.checkpoint_bytes = Some(4194304)

@@ -19,6 +19,7 @@ type Inputs: send {
     pem: Bytes,
     bearer: Bytes,
     fixture: FixtureMode,
+    receivers: u16,
     operator_key: Bytes
 }
 
@@ -61,8 +62,7 @@ fn resolver(
             clone(route),
             result
                 .unwrap(std.http_client.endpoint(
-                std.http_client.handle(pool),
-                "https://127.0.0.1:17742",
+                std.http_client.handle(pool), "https://127.0.0.1:\(i.receivers)",
             )),
             take path,
             result.unwrap(secret.seal(clone(i.bearer), "tls_send(127.0.0.1)")),

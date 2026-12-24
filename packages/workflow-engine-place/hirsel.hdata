@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/workflow_engine_place",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.5.2",
     charge: ChargeV1,
     sources: [
@@ -80,11 +80,11 @@ pkg_v1.Package(
             Stderr,
             Telemetry,
             Net(Tls(
-                "127.0.0.1 17742-17742 Roots=sha256:2a18490515c971dc15a99b7d09e83e5ea01b7fc84b34c969974e31bde3e62fef",
+                "127.0.0.1 1-65535 Roots=sha256:2a18490515c971dc15a99b7d09e83e5ea01b7fc84b34c969974e31bde3e62fef",
             )),
             Net(Resolve("127.0.0.1")),
-            Net(Connect(cidr: "127.0.0.1/32", first_port: 17742, last_port: 17742)),
-            Net(Listen(cidr: "127.0.0.1/32", first_port: 17741, last_port: 17747)),
+            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
         ]),
     )),
     tests: Some(Tests(

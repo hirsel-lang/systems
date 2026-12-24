@@ -1,11 +1,14 @@
-// Six loopback merchant writers on 17701..17706 and the checkout on 17707. The checkout
-// reaches each merchant through a TLS front on 17801..17806 that the scenario gates.
+// Six loopback merchant writers and the checkout, each on the port the system gives it. The
+// checkout reaches each merchant through a TLS front that the scenario gates.
 type Market {
     c: Ctx,
     scenario: String,
     hub: Hub,
     keeper: Task[()],
     fronts: List[Task[()]],
+    front_ports: List[u16],
+    merchants: List[u16],
+    checkout: u16,
     services: List[Service],
     buyers: List[String],
     env: List[(String, Bytes)]
@@ -18,7 +21,8 @@ type FrontJob: send {
     net: Net,
     clock: Clock,
     tasks: Tasks,
-    port: u16,
+    shard: u64,
+    backend: u16,
     scenario: String
 }
 
@@ -28,7 +32,8 @@ type RelayJob: send {
     hub: Hub,
     net: Net,
     clock: Clock,
-    port: u16,
+    shard: u64,
+    backend: u16,
     scenario: String
 }
 
@@ -97,7 +102,8 @@ fn front(take job: FrontJob) waits {
         net: n,
         clock: clock,
         tasks: tasks,
-        port: port,
+        shard,
+        backend,
         scenario: take scenario,
     ) = take job
     let mut l = take listener
@@ -110,7 +116,8 @@ fn front(take job: FrontJob) waits {
                 hub: share(hub),
                 net: n,
                 clock: clock,
-                port: port,
+                shard,
+                backend,
                 scenario: clone(scenario),
             )
             list.push(mut relays, task.spawn(tasks, bytes 8388608, take job, relay))
@@ -129,7 +136,8 @@ fn relay(take job: RelayJob) waits {
         hub: take hub,
         net: n,
         clock: clock,
-        port: port,
+        shard,
+        backend,
         scenario: take scenario,
     ) = take job
     let until = after_ms(clock, 30000)
@@ -144,9 +152,6 @@ fn relay(take job: RelayJob) waits {
     let Ok(body) = string.from_utf8(clone(request.body)) else {
         return
     }
-    let backend = port - 100
-    let wide: u64 = int.widen(backend)
-    let shard = wide - 17701
     let phase = text_at(body, "/operation/Participant/phase")
     if !market_gate(hub, scenario, "before", request.path, shard, phase) {
         return
@@ -219,16 +224,21 @@ fn open_market(c: Ctx, scenario: String) -> Result[Market, String] waits {
         hub: take hub,
         keeper: take keeper,
         fronts: list.new(),
+        front_ports: list.new(),
+        merchants: list.new(),
+        checkout: 0,
         services: list.new(),
         buyers: take buyers,
         env: [("SSL_CERT_FILE", clone(string.as_bytes(path(c, "tls.pem"))))],
     )
     for i in 0u64 .. 6 {
-        let port: u16 = int.narrow(17801 + i)
+        let backend = start_writer(mut m, "M\(i)", [])?
+        list.push(mut m.merchants, backend)
         let (
             take listener,
-            _,
-        ) = host.listen(c.net, std.net.localhost(port), 64) ?=> |_| "cannot listen on \(port)"
+            at,
+        ) = host.listen(c.net, std.net.localhost(0), 64) ?=> |_| "cannot listen for M\(i)"
+        list.push(mut m.front_ports, at.port)
         let job = FrontJob(
             listener: take listener,
             server: std.https.share(server),
@@ -236,22 +246,36 @@ fn open_market(c: Ctx, scenario: String) -> Result[Market, String] waits {
             net: c.net,
             clock: c.clock,
             tasks: c.tasks,
-            port: port,
+            shard: i,
+            backend,
             scenario: string.from(scenario),
         )
         list.push(mut m.fronts, task.spawn(c.tasks, bytes 67108864, take job, front))
-        start_writer(mut m, "M\(i)", int.narrow(17701 + i))?
     }
-    start_writer(mut m, "checkout", 17707)?
+    start_checkout(mut m)?
     Ok(take m)
 }
 
-fn start_writer(mut m: Market, name: String, port: u16) -> Result[(), String] waits {
-    let log = "\(name)/service.log"
-    let mut s = spawn(m.c, name, launcher(ledger(m.c), [string.from(name)]), m.env, name, log)?
-    await_port(m.c, mut s, port, 12, log)?
-    list.push(mut m.services, take s)
+fn start_checkout(mut m: Market) -> Result[(), String] waits {
+    let mut flags: List[String] = list.new()
+    for port in m.front_ports {
+        list.push(mut flags, "--merchant=\(port)")
+    }
+    let port = start_writer(mut m, "checkout", flags)?
+    m.checkout = port
     Ok(())
+}
+
+fn start_writer(mut m: Market, name: String, flags: List[String]) -> Result[u16, String] waits {
+    let mut words: List[String] = [string.from(name)]
+    for f in flags {
+        list.push(mut words, clone(f))
+    }
+    let log = "\(name)/service.log"
+    let mut s = spawn(m.c, name, launcher(ledger(m.c), words), m.env, name, log)?
+    let port = await_bound(m.c, mut s, 12, log)?
+    list.push(mut m.services, take s)
+    Ok(port)
 }
 
 fn stop_writer(mut m: Market, name: String, crash: bool) -> Result[(), String] waits {
@@ -298,13 +322,13 @@ fn close_market(take m: Market) -> Result[(), String] waits {
 }
 
 fn buyer(m: Market, args: List[String]) -> Result[String, String] waits {
-    let mut words: List[String] = ["buyer"]
+    let mut words: List[String] = ["buyer", "\(m.checkout)"]
     for a in args {
         list.push(mut words, clone(a))
     }
     let ran = once(m.c, launcher(ledger(m.c), words), m.env, "checkout", 10)?
     if ran.code != 0 {
-        return Error("buyer \(words[1]): exit \(ran.code), \(ran.err)")
+        return Error("buyer \(words[2]): exit \(ran.code), \(ran.err)")
     }
     canon(ran.err)
 }
@@ -325,7 +349,7 @@ fn merchant(
     let reply = exchange(
         m.c.net,
         m.c.clock,
-        int.narrow(17701 + i),
+        m.merchants[i],
         "POST",
         target,
         json_headers(token, key),
@@ -432,7 +456,7 @@ fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), Stri
         let reply = exchange(
             m.c.net,
             m.c.clock,
-            int.narrow(17701 + shard),
+            m.merchants[shard],
             "GET",
             "/postings",
             [Header(name: "Authorization", value: "Bearer \(m.buyers[shard])")],
@@ -554,7 +578,7 @@ fn settle_cuts(mut m: Market, plan: String) -> Result[(), String] waits {
     )?
     stop_writer(mut m, "checkout", true)?
     set(m.hub, "release")
-    start_writer(mut m, "checkout", 17707)?
+    start_checkout(mut m)?
     check(wait(m.hub, "debit_committed", 10000), "debit never committed: \(calls(m))")?
     check(observed(m, plan, 1000)? == [9000, 5000, 0], "balances after the debit")?
     journal_cut(m, plan, [0])?

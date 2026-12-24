@@ -13,12 +13,14 @@ type Ctx: send {
 type Service {
     name: String,
     child: Proc,
+    bound: Receiver[u16],
     log: Task[Result[(), String]]
 }
 
 type Drain: send {
     stream: ReadHalf,
-    file: HostFile
+    file: HostFile,
+    bound: Sender[u16]
 }
 
 type Pair {
@@ -140,14 +142,38 @@ fn launcher(take program: Bytes, args: List[String]) -> List[Bytes] {
     take argv
 }
 
+// The port in a service's `listening 127.0.0.1:PORT` line.
+fn bound_port(line: Bytes) -> Option[u16] {
+    let Ok(text) = string.from_utf8(clone(line)) else {
+        return None
+    }
+    let port = string.strip_prefix(text, "listening 127.0.0.1:")?
+    let parsed: Result[u16, ParseError] = int.parse(port)
+    result.ok(parsed)
+}
+
 fn drain_log(take job: Drain) -> Result[(), String] waits {
-    let Drain(stream: take stream, file: take file) = take job
+    let Drain(stream: take stream, file: take file, bound: take bound) = take job
     let mut pipe = take stream
     let mut dest = take file
     let mut data: Bytes = list.with_capacity(8192)
+    let mut line: Bytes = list.new()
     while (host.recv_bounded(mut pipe, mut data, 8192, Never) ?=> |_| "cannot drain service log")
         != 0 {
         host.write(mut dest, data) ?=> |_| "cannot record service log"
+        for b in data {
+            if b != 10u8 {
+                // The readiness line is short. Longer lines only need their end found.
+                if list.len(line) < 64 {
+                    list.push(mut line, b)
+                }
+                continue
+            }
+            if let Some(port) = bound_port(line) {
+                let _ = channel.try_send(bound, port)
+            }
+            list.clear(mut line)
+        }
         list.clear(mut data)
     }
     host.close(take dest) ?=> |_| "cannot close service log"
@@ -191,42 +217,27 @@ fn spawn(
     let Ok(Spawned(take child, _, _, Some(take errors))) = exec.spawn(c.x, launch) else {
         return Error("cannot launch \(name)")
     }
+    let (take reports, take bound) = channel.new::[u16](1)
     let worker = task.spawn(
         c.tasks,
         bytes 65536,
-        Drain(stream: take errors, file: take file),
+        Drain(stream: take errors, file: take file, bound: take reports),
         drain_log,
     )
-    Ok(Service(name: string.from(name), child: take child, log: take worker))
+    Ok(Service(name: string.from(name), child: take child, bound: take bound, log: take worker))
 }
 
-fn listening(c: Ctx, port: u16) -> bool waits {
-    match host.connect(c.net, std.net.localhost(port), after_ms(c.clock, 200)) {
-        Ok(_) => true,
-        Error(_) => false,
+// The port the service says it bound. A service that ends first has closed its log.
+fn await_bound(c: Ctx, mut s: Service, seconds: u64, log: String) -> Result[u16, String] waits {
+    match channel.receive_until(s.bound, after_ms(c.clock, seconds * 1000)) {
+        Ok(port) => return Ok(port),
+        Error(_) => {},
     }
-}
-
-fn await_port(
-    c: Ctx,
-    mut s: Service,
-    port: u16,
-    seconds: u64,
-    log: String,
-) -> Result[(), String] waits {
-    let end = std.clock.deadline_after_ms(host.mono_ns(c.clock), seconds * 1000)
-    while !expired(c.clock, end) {
-        match exec.wait(mut s.child, after_ms(c.clock, 1)) {
-            Error(TimedOut) => {},
-            Ok(t) => return Error("\(s.name) exited \(describe(t)): \(tail(c, log))"),
-            Error(_) => return Error("\(s.name) cannot be watched"),
-        }
-        if listening(c, port) {
-            return Ok(())
-        }
-        pause_ms(c.clock, 50)
+    match exec.wait(mut s.child, after_ms(c.clock, 1000)) {
+        Error(TimedOut) => Error("\(s.name) did not listen: \(tail(c, log))"),
+        Ok(t) => Error("\(s.name) exited \(describe(t)): \(tail(c, log))"),
+        Error(_) => Error("\(s.name) cannot be watched"),
     }
-    Error("\(s.name) did not listen on \(port): \(tail(c, log))")
 }
 
 fn describe(t: Termination) -> String {
@@ -248,7 +259,7 @@ fn halt(
     crash: bool,
     take after: Option[(Hub, String)],
 ) -> Result[(), String] waits {
-    let Service(name: take name, child: take child, log: take log) = take s
+    let Service(name: take name, child: take child, log: take log, ..) = take s
     let mut p = take child
     if let Ok(t) = exec.wait(mut p, after_ms(c.clock, 1)) {
         let _ = task.join(take log)

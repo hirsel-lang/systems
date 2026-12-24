@@ -1,9 +1,10 @@
-// The workflow desk on 17741, called through `hirsel call` with the operator credential.
+// The workflow desk, called through `hirsel call` with the operator credential.
 type Desk {
     c: Ctx,
     fx: Fixture,
     operator: Bytes,
     image: String,
+    port: u16,
     process: Option[Service]
 }
 
@@ -29,15 +30,25 @@ fn open_desk(c: Ctx) -> Result[Desk, String] waits {
         fx: take fx,
         operator: take operator,
         image: "workflow-place",
+        port: 0,
         process: None,
     ))
 }
 
+fn desk_command(d: Desk, flags: List[String]) -> List[Bytes] {
+    let mut words: List[String] = ["--receivers=\(d.fx.port)"]
+    for f in flags {
+        list.push(mut words, clone(f))
+    }
+    launcher(image(d.c, d.image), words)
+}
+
 fn start_desk(mut d: Desk, flags: List[String]) -> Result[(), String] waits {
-    let mut s = spawn(d.c, "desk", launcher(image(d.c, d.image), flags), [], "desk", "desk.log")?
-    let up = await_port(d.c, mut s, 17741, 30, "desk.log")
+    let mut s = spawn(d.c, "desk", desk_command(d, flags), [], "desk", "desk.log")?
+    let up = await_bound(d.c, mut s, 30, "desk.log")
     d.process = Some(take s)
-    up
+    d.port = up?
+    Ok(())
 }
 
 fn stop_desk(mut d: Desk, crash: bool) -> Result[(), String] waits {
@@ -70,7 +81,7 @@ fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] wai
         b"--set",
         b"place.n_place=16777216",
         b"--url",
-        b"ws://127.0.0.1:17741/hirsel",
+        string.into_bytes("ws://127.0.0.1:\(d.port)/hirsel"),
         b"--credential-env",
         b"WF_AUTH",
         b"--",
@@ -546,7 +557,7 @@ fn revision(mut d: Desk) -> Result[(), String] waits {
     stop_desk(mut d, true)?
     set(h, "leave_barrier")
     d.image = "workflow-revision"
-    let old = once(d.c, launcher(image(d.c, d.image), []), [], "desk", 15)?
+    let old = once(d.c, desk_command(d, []), [], "desk", 15)?
     check(
         old.code != 0
             && std.string.contains(old.err, "activation version")
@@ -555,7 +566,7 @@ fn revision(mut d: Desk) -> Result[(), String] waits {
                 "--hirsel-install",
             ), "changed image reopened: \(old.code) \(old.err)",
     )?
-    let install = once(d.c, launcher(image(d.c, d.image), ["--hirsel-install"]), [], "desk", 15)?
+    let install = once(d.c, desk_command(d, ["--hirsel-install"]), [], "desk", 15)?
     check(
         install.code != 0
             && std.string.contains(install.err, "Unsettled")
@@ -567,7 +578,7 @@ fn revision(mut d: Desk) -> Result[(), String] waits {
     check(sent(h, "psp", "") == 1, "PSP sends before install")?
     let accepted = once(
         d.c,
-        launcher(image(d.c, d.image), ["--hirsel-install", "--hirsel-held=release"]),
+        desk_command(d, ["--hirsel-install", "--hirsel-held=release"]),
         [],
         "desk",
         15,

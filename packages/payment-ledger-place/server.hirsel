@@ -56,7 +56,6 @@ fn config(
     tasks: Tasks,
     telemetry: Telemetry,
     take selection: runner.Selection,
-    port: u16,
 ) -> runner.PlaceConfig[(), Tables, (), ()] {
     let bind = runner.Mint(
         seed: (),
@@ -75,7 +74,7 @@ fn config(
         max_sessions: 8,
         proxies: list.new(),
         publisher_bytes: Some(8388608u64),
-        listen: Network(std.net.localhost(port)),
+        listen: Network(std.net.localhost(0)),
         net: net,
         tasks: tasks,
         clock: clock,
@@ -89,6 +88,50 @@ fn config(
         http: None,
         members: None,
     )
+}
+
+type PhaseReport: send {
+    watch: Receiver[Receiver[runner.Phase]],
+    errors: Stderr
+}
+
+// The bound address goes to stderr as one line, `listening 127.0.0.1:PORT`, once peers can connect.
+fn report_address(take job: PhaseReport) waits {
+    let PhaseReport(watch: take watch, errors) = take job
+    let Ok(take phases) = channel.receive(watch) else {
+        return
+    }
+    while let Ok(phase) = channel.receive(phases) {
+        if let Starting(Listening(at)) = phase {
+            let _ = stderr.write(errors, "listening 127.0.0.1:\(at.port)\n")
+        }
+    }
+}
+
+fn operate_reported[G: send, H: shareable + inert + send, S: send, A: send](
+    take cfg: runner.PlaceConfig[G, H, S, A],
+    take stop: Receiver[()],
+    errors: Stderr,
+) -> Result[runner.Ended, runner.MainError] waits {
+    let (
+        handoff,
+        watch,
+    ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1)
+    let reporter = task.spawn(
+        cfg.tasks,
+        bytes 65536,
+        PhaseReport(watch: take watch, errors),
+        report_address,
+    )
+    let ended = runner.operate_report(
+        take cfg,
+        take stop,
+        result.unwrap(runner.status_root()),
+        Some(take handoff),
+        errors,
+    )
+    let _ = task.join(take reporter)
+    Ok((take ended) ?=> Start)
 }
 
 pub fn main(
@@ -108,7 +151,7 @@ pub fn main(
             let posts = audit_merchants(directory, clock, random, tasks) ?=> |_| Exit(status: 1)
             return print_reply(errors, posts)
         }
-        if role == "buyer" && args.len(argv) >= 3 {
+        if role == "buyer" && args.len(argv) >= 4 {
             return buyer_command(directory, net, clock, random, tasks, argv, errors)
         }
         if role == "checkout" {
@@ -161,18 +204,8 @@ pub fn main(
                         tasks,
                         telemetry,
                         take selection,
-                        17700,
                     )
-                    Ok(
-                        runner.operate_report(
-                            take place,
-                            take stop,
-                            result.unwrap(runner.status_root()),
-                            None,
-                            errors,
-                        )
-                            ?=> Start,
-                    )
+                    operate_reported(take place, take stop, errors)
                 },
             )
         },
@@ -365,7 +398,7 @@ fn run_merchant(
                         max_sessions: 8,
                         proxies: list.new(),
                         publisher_bytes: Some(8388608),
-                        listen: Network(std.net.localhost(int.narrow(17701u32 + i))),
+                        listen: Network(std.net.localhost(0)),
                         net,
                         tasks,
                         clock,
@@ -383,16 +416,7 @@ fn run_merchant(
                         http: Some(take app),
                         members: None,
                     )
-                    Ok(
-                        runner.operate_report(
-                            take cfg,
-                            take stop,
-                            result.unwrap(runner.status_root()),
-                            None,
-                            errors,
-                        )
-                            ?=> Start,
-                    )
+                    operate_reported(take cfg, take stop, errors)
                 },
             )
         },
@@ -428,6 +452,7 @@ fn grant_routes(s: MarketRoutes) -> MarketRoutes {
         tasks: s.tasks,
         buyer: clone(s.buyer),
         tokens: take tokens,
+        fronts: clone(s.fronts),
     )
 }
 
@@ -464,7 +489,15 @@ fn run_checkout(
     let mut key: Bytes = list.new()
     std.file.read_bounded(dir, mut key, "buyer.key", 16) ?=> |_| Exit(status: 2)
     let verified = ledger_subject(key) ?=> |_| Exit(status: 2)
-    let routes = MarketRoutes(clock, net, tasks, buyer: clone(verified.caller), tokens: take tokens)
+    let fronts = front_ports(argv) ?=> |_| Exit(status: 2)
+    let routes = MarketRoutes(
+        clock,
+        net,
+        tasks,
+        buyer: clone(verified.caller),
+        tokens: take tokens,
+        fronts: take fronts,
+    )
     runner.launch_server(
         argv,
         clock,
@@ -503,7 +536,7 @@ fn run_checkout(
                         max_sessions: 8,
                         proxies: list.new(),
                         publisher_bytes: Some(8388608),
-                        listen: Network(std.net.localhost(17707)),
+                        listen: Network(std.net.localhost(0)),
                         net,
                         tasks,
                         clock,
@@ -520,16 +553,7 @@ fn run_checkout(
                         http: (None : Option[runner.PlaceHttp[CheckoutGrant, CheckoutTables, ()]]),
                         members: None,
                     )
-                    Ok(
-                        runner.operate_report(
-                            take cfg,
-                            take stop,
-                            result.unwrap(runner.status_root()),
-                            None,
-                            errors,
-                        )
-                            ?=> Start,
-                    )
+                    operate_reported(take cfg, take stop, errors)
                 },
             )
         },

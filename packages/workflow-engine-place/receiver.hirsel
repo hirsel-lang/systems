@@ -375,7 +375,7 @@ pub fn launch(
     take stop: Receiver[()],
     bearer: Bytes,
     local: Bytes,
-    port: u16,
+    errors: Stderr,
 ) -> Result[runner.Ended, runner.MainError] waits {
     let grants: runner.Grants[
         Auth,
@@ -436,7 +436,7 @@ pub fn launch(
         max_sessions: 2u64,
         proxies: list.new(),
         publisher_bytes: Some(8388608),
-        listen: Network(std.net.localhost(port)),
+        listen: Network(std.net.localhost(0)),
         net,
         tasks,
         clock: c,
@@ -450,5 +450,5 @@ pub fn launch(
         http: Some(take app),
         members: None,
     )
-    Ok(runner.operate(take conf, take stop, result.unwrap(runner.status_root()), None) ?=> Start)
+    main.operate_reported(take conf, take stop, errors)
 }

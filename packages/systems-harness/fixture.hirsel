@@ -1,5 +1,5 @@
-// The workflow fixture's receivers: five workflow-place backends in receiver mode on
-// 17743..17747 behind one TLS front on 17742. The front injects the scenario's faults and
+// The workflow fixture's receivers: five workflow-place backends in receiver mode behind one
+// TLS front, each on the port the system gives it. The front injects the scenario's faults and
 // records the traffic it saw in the hub's tables.
 fn names() -> List[String] {
     ["psp", "warehouse", "receipt_email", "analytics", "partner"]
@@ -23,6 +23,7 @@ type Station: send {
 }
 
 type Fixture {
+    port: u16,
     hub: Hub,
     keeper: Task[()],
     front: Option[Task[()]],
@@ -92,13 +93,13 @@ fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
         hub: share(hub),
         keeper: take keeper,
         front: None,
+        port: 0,
         station: Station(hub: take hub, net: c.net, clock: c.clock, backends: list.new()),
         backends: list.new(),
     )
     let all = names()
     for k in 0u64 .. list.len(all) {
         let name = all[k]
-        let port: u16 = int.narrow(17743 + k)
         let dir = "receivers/\(name)"
         mkdir(c, dir)?
         let token = hex(random_bytes(c.random, 32))
@@ -112,22 +113,25 @@ fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
             dir,
             log,
         )?
-        let up = await_port(c, mut s, port, 25, log)
+        let up = await_bound(c, mut s, 25, log)
         list.push(mut f.backends, take s)
-        if let Error(why) = up {
-            let reason = clone(why)
-            let _ = close_fixture(c, take f)
-            return Error(take reason)
+        let port = match take up {
+            Ok(p) => p,
+            Error(take why) => {
+                let _ = close_fixture(c, take f)
+                return Error(take why)
+            },
         }
         list.push(mut f.station.backends, Backend(name: clone(name), port: port, token: take token))
     }
-    let (take listener, _) = match host.listen(c.net, std.net.localhost(17742), 64) {
+    let (take listener, at) = match host.listen(c.net, std.net.localhost(0), 64) {
         Ok(take l) => take l,
         Error(_) => {
             let _ = close_fixture(c, take f)
-            return Error("cannot listen on 17742")
+            return Error("cannot listen for the receivers")
         },
     }
+    f.port = at.port
     let job = FixtureFront(
         listener: take listener,
         server: take server,

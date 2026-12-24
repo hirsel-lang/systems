@@ -22,7 +22,23 @@ type MarketRoutes: send {
     net: Net,
     tasks: Tasks,
     buyer: runner.Caller,
-    tokens: List[Secret[Bytes]]
+    tokens: List[Secret[Bytes]],
+    fronts: List[u16]
+}
+
+// Six `--merchant=PORT` arguments name the TLS front of each merchant, M0 first.
+fn front_ports(argv: Args) -> Result[List[u16], ()] {
+    let mut ports: List[u16] = list.new()
+    for i in 1u64 .. args.len(argv) {
+        let word = option.unwrap(args.get(argv, i))
+        if let Some(given) = std.string.strip_prefix(word, "--merchant=") {
+            list.push(mut ports, int.parse(given) ?=> |_| ())
+        }
+    }
+    if list.len(ports) != 6 {
+        return Error(())
+    }
+    Ok(take ports)
 }
 
 type CheckoutGrant: send = Buyer(runner.Caller) | Delivery(runner.TriggerContext, MarketRoutes)
@@ -126,7 +142,7 @@ fn deliver(
     ))
     let client = std.http_client.handle(pool)
     let mut base = string.from("https://127.0.0.1:")
-    string.push(mut base, "\(17801 + (int.widen(shard) : u64))")
+    string.push(mut base, "\(routes.fronts[int.widen(shard)])")
     let mut resolver = effect.place.resolver(routes.clock, 4000)
     let credential = view routes.tokens[int.widen(shard)]
     effect.place.grant(
@@ -274,8 +290,9 @@ fn buyer_command(
     out: Stderr,
 ) -> Result[(), Exit] waits {
     let invalid = Exit(status: 2u8)
-    let operation = option.unwrap(args.get(argv, 1))
-    let order_id: u64 = int.parse(argument(argv, 2)) ?=> |_| invalid
+    let operation = option.unwrap(args.get(argv, 2))
+    let port: u16 = int.parse(argument(argv, 1)) ?=> |_| invalid
+    let order_id: u64 = int.parse(argument(argv, 3)) ?=> |_| invalid
     let mut supplied: Bytes = list.new()
     std.file.read_bounded(dir, mut supplied, "buyer.key", 16) ?=> |_| invalid
     let source = runner.credential.fixed(credential_token(supplied))
@@ -288,7 +305,7 @@ fn buyer_command(
         random,
         keys,
         std.wsock.defaults(std.http_origin.native_origin()),
-        std.net.localhost(17707),
+        std.net.localhost(port),
         b"127.0.0.1",
         take source,
         None,
@@ -296,7 +313,7 @@ fn buyer_command(
     )
         ?=> |_| invalid
     if operation == "submit" {
-        if args.len(argv) != 6 {
+        if args.len(argv) != 7 {
             return Error(invalid)
         }
         let request = SplitRequest(
@@ -304,9 +321,9 @@ fn buyer_command(
             source: 0,
             merchant: 2,
             platform: 5,
-            gross: int.parse(argument(argv, 3)) ?=> |_| invalid,
-            fee: int.parse(argument(argv, 4)) ?=> |_| invalid,
-            expires_at: int.parse(argument(argv, 5)) ?=> |_| invalid,
+            gross: int.parse(argument(argv, 4)) ?=> |_| invalid,
+            fee: int.parse(argument(argv, 5)) ?=> |_| invalid,
+            expires_at: int.parse(argument(argv, 6)) ?=> |_| invalid,
         )
         let reply = runner.client.call(
             mut c,

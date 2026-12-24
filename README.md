@@ -14,7 +14,7 @@ hirsel build packages/payment-ledger-place -o build/payment-ledger
 (cd ledger-data && exec ../build/payment-ledger)
 ```
 
-The server listens on `127.0.0.1:17700`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses an application binding that accepts a 16-byte credential presented as a Bearer token of 32 hex digits. It accepts payment instructions from local clients that can reach it.
+The server listens on a free loopback port and prints it as `listening 127.0.0.1:PORT`. The process working directory holds its Store. Stop it with Ctrl-C and run the last command again to reopen the ledger. The Runner wire endpoint uses an application binding that accepts a 16-byte credential presented as a Bearer token of 32 hex digits. It accepts payment instructions from local clients that can reach it.
 
 The `main.transfer` entry accepts `{request_id, debit, credit, amount}`. Accounts are numbered 0 (cash), 1 (clearing), and 2 (reserve). The first posting has journal ordinal zero. The `main.statement` subscription returns the book balances and posting count as its query value. Its `journal` slot publishes up to eight recent receipts from the journal SeqTable in ascending posting order. The SeqTable retains the complete journal. Generate a client for the built executable with `hirsel sdk ts build/payment-ledger --output build/place-client --set place.n_place=16777216`.
 
@@ -26,9 +26,10 @@ The [systems harness](packages/systems-harness) drives the marketplace and the
 workflow fixture as real processes. For each scenario it provisions a separate
 directory for each of six merchant Stores, the checkout and the follower
 reconciliation Store. Each merchant has a distinct JWT audience. The harness
-terminates TLS for the granted outbound routes on ports 17801 through 17806 and
-forwards to the merchant writers on ports 17701 through 17706. The checkout serves
-its wire API on port 17707. The harness reads `build/harness/root` (the absolute
+terminates TLS for the checkout's outbound routes and forwards to the merchant
+writers. Every process listens on the port the system gives it and reports it as
+`listening 127.0.0.1:PORT`. The harness passes the ports on, so scenarios can run
+side by side. The harness reads `build/harness/root` (the absolute
 path of `build/harness`), runs the executables in `build/harness/bin` through the
 `hirsel` profile in `build/harness/exec.hdata`, and writes each run under
 `build/harness/runs`. Only the owner can open a run directory or read the keys
@@ -37,16 +38,16 @@ and tokens in it, which the harness checks through the `find` profile.
 
 ```sh
 hirsel test packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" \
-  --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr -j 1
+  --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
 ```
 
 In a provisioned checkout directory, submit the split with an absolute Unix
 millisecond deadline. The buyer credential in the checkout directory survives
-restarts.
+restarts. `PORT` is the one the checkout printed.
 
 ```sh
-payment-ledger buyer submit 41 1000 30 4102444800000
-payment-ledger buyer status 41
+payment-ledger buyer PORT submit 41 1000 30 4102444800000
+payment-ledger buyer PORT status 41
 ```
 
 M0 reserves 1,000 cash. M2 reserves headroom for 970 in clearing and M5 for 30
@@ -57,7 +58,7 @@ whose reply was lost can be recovered from the participant's authenticated
 scoped to the merchant. An authenticated `GET /postings` returns the merchant
 Store version and its cross-leg journal rows, including sequence keys and complete
 phase receipts. The checkout accepts the provisioned 16-byte buyer credential, presented on the wire as a Bearer token of 32 hex digits.
-The original single-writer command and statement remain available on port 17700.
+The original single-writer command and statement remain available when the server starts without a role.
 
 After the writers stop, `payment-ledger audit` in the market directory compares
 the six follower positions and rows against direct merchant cuts and the separate

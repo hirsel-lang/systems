@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/systems_harness",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [
@@ -21,10 +21,8 @@ pkg_v1.Package(
             Random,
             Tasks,
             Stderr,
-            Net(Listen(cidr: "127.0.0.1/32", first_port: 17742, last_port: 17742)),
-            Net(Listen(cidr: "127.0.0.1/32", first_port: 17801, last_port: 17806)),
-            Net(Connect(cidr: "127.0.0.1/32", first_port: 17700, last_port: 17707)),
-            Net(Connect(cidr: "127.0.0.1/32", first_port: 17741, last_port: 17747)),
+            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
         ],
         root_limit: Some(536870912),
         runs: [],
