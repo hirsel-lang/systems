@@ -123,7 +123,7 @@ fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscr
     result
         .unwrap(runner.client.subscribe(
         mut client,
-        runner.client.query_entry(code.describe(statement), take slots),
+        runner.client.query_entry(code.describe(statement), slots),
         (),
         5000,
     ))
