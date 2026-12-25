@@ -69,13 +69,13 @@ jobs:
         printf '%s' "$harness" > "$harness/root"
         printf 'exec_v1.Policy(profiles: [("hirsel", Profile(image: "%s", argv0: "hirsel", args: [[Rest]], env: [("PATH", Fixed("/usr/bin:/bin")), ("HOME", Fixed("%s")), ("HIRSEL_MAX_JOBS", Fixed("2")), ("SSL_CERT_FILE", Caller), ("WF_AUTH", Caller)], dirs: [("work", "%s")])), ("find", Profile(image: "%s", argv0: "find", args: [[Rest]], env: [], dirs: [("work", "%s")]))])\n' \
           "$(realpath "$(command -v hirsel)")" "$HOME" "$harness" "$(realpath "$(command -v find)")" "$harness" > "$harness/exec.hdata"
-        hirsel build packages/payment-ledger-place --frozen --package-store "$store" -o build/harness/bin/payment-ledger
-        hirsel build packages/workflow-engine-place --frozen --package-store "$store" -o build/harness/bin/workflow-place
+        hirsel build packages/payment-ledger-place --frozen --package-store "$store" --approve sha256:ebba5be0dfa07e0bf7156ad2137ac0bdff66c2e950479c0e660bc85a9974df8f -o build/harness/bin/payment-ledger
+        hirsel build packages/workflow-engine-place --frozen --package-store "$store" --approve sha256:ce954d385316bbd78c50c939ef5f7923c14c5058d71cca24cefa830719ab1c0e -o build/harness/bin/workflow-place
         revision=$(mktemp -d "$RUNNER_TEMP/revision.XXXXXXXX")
         cp -R hirsel.hdata hirsel.lock packages "$revision/"
         sed -i 's/fail("charge issuer")/fail("revised charge issuer check")/' "$revision/packages/workflow-engine-place/worker.hirsel"
         # The edited copy starts from its own empty compiler cache.
-        (cd "$revision" && HIRSEL_CACHE_DIR="$RUNNER_TEMP/revision-cache" hirsel build packages/workflow-engine-place --frozen --package-store "$store" -o workflow-revision)
+        (cd "$revision" && HIRSEL_CACHE_DIR="$RUNNER_TEMP/revision-cache" hirsel build packages/workflow-engine-place --frozen --package-store "$store" --approve sha256:ce954d385316bbd78c50c939ef5f7923c14c5058d71cca24cefa830719ab1c0e -o workflow-revision)
         mv "$revision/workflow-revision" "$harness/bin/"
       tests: |-
         packages/payment-ledger-core
