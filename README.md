@@ -2,11 +2,11 @@
 
 One merchant opens with 10,000 minor units in cash, 5,000 in clearing, and zero in reserve. A transfer debits one account and credits another in a single transaction. A request ID belongs to one merchant. Retrying the same payload returns the first receipt, including an overdraft refusal. Reusing the ID with a different payload returns `ConflictingPayload`.
 
-The native Place and the browser simulation both call [the ledger decision function](packages/payment-ledger-core/ledger.hirsel). Use the Hirsel toolchain revision in [HIRSEL-PIN](HIRSEL-PIN).
+The native Place and the browser simulation both call [the ledger decision function](packages/payment-ledger-core/ledger.hirsel).
 
 ## Run the native Place
 
-On Linux or Apple Silicon macOS, run these commands from the checkout with the pinned toolchain on your path.
+On Linux or Apple Silicon macOS, run these commands from the checkout with the Hirsel toolchain on your path.
 
 ```sh
 mkdir -p build ledger-data
@@ -69,11 +69,13 @@ Stores after the settle, refusal and deadline fault fixtures.
 ## Build the browser bundle
 
 ```sh
-scripts/build-wasm
+mkdir -p build
+hirsel build packages/payment-ledger-core --target wasm32 --frozen -o build/ledger.wasm
+hirsel sdk ts packages/payment-ledger-core --target wasm32 --frozen -o build/ledger
 node scripts/verify-wasm.mjs
 ```
 
-The script runs both `hirsel build` and `hirsel sdk ts` with target `wasm32-unknown-unknown`. It compares their Wasm bytes. Publish the contents of `build/ledger/` together. In a browser module next to the generated files:
+Both `hirsel build` and `hirsel sdk ts` emit the `compute_exports` declared in `packages/payment-ledger-core/hirsel.hdata`. Publish the contents of `build/ledger/` together. In a browser module next to the generated files:
 
 ```js
 import {load} from './index.js'
@@ -92,7 +94,13 @@ const merchant = returned(browser.merchant(state, 0, budget))
 
 Six merchant Places share three simulated hosts. Each action returns new state bytes. Use `overview`, `merchant`, `last_reply`, and `packet_at` to draw the state. Packet endpoints 0–2 identify hosts and 3 identifies the client. A tick flushes each pending batch into a memory segment. Two spill actions move its receipts through local NVMe to remote storage. An idle merchant packs after three ticks. Moving a Place changes its epoch, including when it returns to an earlier host.
 
-`scripts/build-workflow-wasm` and `scripts/verify-workflow.mjs` do the same for the workflow engine, in `build/workflow/`.
+Build and verify the workflow engine browser bundle the same way in `build/workflow/`:
+
+```sh
+hirsel build packages/workflow-engine-core --target wasm32 --frozen -o build/workflow.wasm
+hirsel sdk ts packages/workflow-engine-core --target wasm32 --frozen -o build/workflow
+node scripts/verify-workflow.mjs
+```
 
 The browser runs the production Fleet move kernel against a deterministic head register. The roster, heartbeat health calculation and route advertisements come from `fleet_kernel@1`. Batching, transport, host loss and storage tiers are simulated. All balances, amounts, request IDs and journal ordinals cross the JavaScript boundary as `bigint`.
 
