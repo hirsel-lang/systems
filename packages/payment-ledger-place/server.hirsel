@@ -92,18 +92,21 @@ fn config(
 
 type PhaseReport: send {
     watch: Receiver[Receiver[runner.Phase]],
+    status: Latest[runner.Status],
     errors: Stderr
 }
 
 // The bound address goes to stderr as one line, `listening 127.0.0.1:PORT`, once peers can connect.
 fn report_address(take job: PhaseReport) waits {
-    let PhaseReport(watch: take watch, errors) = take job
+    let PhaseReport(watch: take watch, status, errors) = take job
     let Ok(take phases) = channel.receive(watch) else {
         return
     }
     while let Ok(phase) = channel.receive(phases) {
-        if let Starting(Listening(at)) = phase {
-            let _ = stderr.write(errors, "listening 127.0.0.1:\(at.port)\n")
+        if let Starting(Listening) = phase {
+            if let Some(at) = latest.read(status).addr {
+                let _ = stderr.write(errors, "listening 127.0.0.1:\(at.port)\n")
+            }
         }
     }
 }
@@ -113,6 +116,7 @@ fn operate_reported[G: send, H: shareable + inert + send, S: send, A: send](
     take stop: Receiver[()],
     errors: Stderr,
 ) -> Result[runner.Ended, runner.MainError] waits {
+    let status = result.unwrap(runner.status_root())
     let (
         handoff,
         watch,
@@ -120,16 +124,10 @@ fn operate_reported[G: send, H: shareable + inert + send, S: send, A: send](
     let reporter = task.spawn(
         cfg.tasks,
         bytes 65536,
-        PhaseReport(watch: take watch, errors),
+        PhaseReport(watch: take watch, status: latest.handle(status), errors),
         report_address,
     )
-    let ended = runner.operate_report(
-        take cfg,
-        take stop,
-        result.unwrap(runner.status_root()),
-        Some(take handoff),
-        errors,
-    )
+    let ended = runner.operate_report(take cfg, take stop, status, Some(take handoff), errors)
     let _ = task.join(take reporter)
     Ok((take ended) ?=> Start)
 }
@@ -362,25 +360,27 @@ fn run_merchant(
                         Tables,
                         (),
                     ] = runner.PlaceHttp(
-                        raw: std.router.builder(),
-                        app: runner.no_http_app(),
-                        managed: list.new(),
-                        fallback: None,
-                        http: http_config(),
-                        err,
-                        relay: runner.RelayConfig(
-                            http_max: 2,
-                            sends_max: 2,
-                            positions_max: 2,
-                            arg_max: 262144,
+                        settings: runner.DriverHttp(
+                            raw: std.router.builder(),
+                            app: runner.no_http_app(),
+                            managed: list.new(),
+                            fallback: None,
+                            http: http_config(),
+                            relay: runner.RelayConfig(
+                                http_max: 2,
+                                sends_max: 2,
+                                positions_max: 2,
+                                arg_max: 262144,
+                            ),
+                            server_bytes: Some(67108864),
+                            state_bytes: Some(16777216),
+                            request_bytes: Some(1048576),
+                            subscription_read_bytes: None,
+                            frame_bytes: Some(65536),
+                            stream_queue: Some(4),
+                            services: runner.no_services(),
                         ),
-                        server_bytes: Some(67108864),
-                        state_bytes: Some(16777216),
-                        request_bytes: Some(1048576),
-                        subscription_read_bytes: None,
-                        frame_bytes: Some(65536),
-                        stream_queue: Some(4),
-                        services: runner.no_services(),
+                        err,
                     )
                     let cfg: runner.PlaceConfig[
                         MerchantGrant,
