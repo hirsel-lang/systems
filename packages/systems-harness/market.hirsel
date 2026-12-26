@@ -451,6 +451,18 @@ fn observed(m: Market, plan: String, expected: i64) -> Result[List[i64], String]
     ])
 }
 
+fn cut_rows(snapshot: String, shard: u64) -> Result[String, String] {
+    region r {
+        let doc = std.json.parse(r, snapshot) ?=> |_| "M\(shard) groups: \(snapshot)"
+        check(count_json(doc, "/groups") == 1, "M\(shard) groups: \(snapshot)")?
+        check(
+            text_at_json(doc, "/groups/0/kind") == "complete"
+                && at_json(doc, "/outcomes") == "[]", "M\(shard) cut: \(snapshot)",
+        )?
+        Ok(at_json(doc, "/groups/0/rows"))
+    }
+}
+
 fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), String] waits {
     for shard in 0u64 .. 6 {
         let reply = exchange(
@@ -465,12 +477,7 @@ fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), Stri
         )?
         check(reply.status == 200, "M\(shard) /postings: \(reply.status)")?
         let snapshot = canon(reply.body)?
-        check(count(snapshot, "/groups") == 1, "M\(shard) groups: \(snapshot)")?
-        check(
-            text_at(snapshot, "/groups/0/kind") == "complete"
-                && at(snapshot, "/outcomes") == "[]", "M\(shard) cut: \(snapshot)",
-        )?
-        let rows = at(snapshot, "/groups/0/rows")
+        let rows = cut_rows(snapshot, shard)?
         let mut wanted = "[]"
         if list.contains(committed, shard) {
             for k in 0u64 .. count(plan, "/legs") {

@@ -23,11 +23,6 @@ type Drain: send {
     bound: Sender[u16]
 }
 
-type Pair {
-    key: String,
-    value: String
-}
-
 fn context(
     root: Dir,
     x: Exec,
@@ -410,41 +405,52 @@ fn render_into(x: std.json.Json, here: String, target: String, value: String, mu
             string.push(mut out, "]")
         },
         Obj(ms) => {
-            let mut pairs: List[Pair] = list.new()
-            for m in ms {
-                let k = text.as_string(m.key)
-                let mut v = ""
-                render_into(m.value, "\(here)/\(k)", target, value, mut v)
-                let mut replaced = false
-                for i in 0u64 .. list.len(pairs) {
-                    if pairs[i].key == k {
-                        pairs[i].value = clone(v)
-                        replaced = true
-                    }
-                }
-                if !replaced {
-                    list.push(mut pairs, Pair(key: clone(k), value: take v))
-                }
+            let n = seq.len(ms)
+            let mut indices: List[u64] = list.with_capacity(n)
+            for i in 0u64 .. n {
+                list.push(mut indices, i)
             }
-            list.sort_stable(mut pairs, by_key)
+            list.sort_stable(
+                mut indices,
+                scoped fn(a: u64, b: u64) -> Order {
+                    order.compare(
+                        text.as_string(member(ms, a).key),
+                        text.as_string(member(ms, b).key),
+                    )
+                },
+            )
             string.push(mut out, "{")
-            for i in 0u64 .. list.len(pairs) {
-                if i > 0 {
+            let mut first = true
+            for i in 0u64 .. n {
+                let m = member(ms, indices[i])
+                if i + 1 < n && m.key == member(ms, indices[i + 1]).key {
+                    continue
+                }
+                if !first {
                     string.push(mut out, ",")
                 }
-                string.push(mut out, std.json.quote(pairs[i].key))
+                first = false
+                let k = text.as_string(m.key)
+                string.push(mut out, std.json.quote(k))
                 string.push(mut out, ":")
-                string.push(mut out, pairs[i].value)
+                render_into(m.value, "\(here)/\(k)", target, value, mut out)
             }
             string.push(mut out, "}")
         },
     }
 }
 
+fn member[in a](ms: IndexedSpan[std.json.Member] in a, i: u64) -> View[std.json.Member] in ms {
+    match indexed.get(ms, i) {
+        Some(m) => m,
+        None => fail("missing object member"),
+    }
+}
+
 fn canon(raw: String) -> Result[String, String] {
     let mut out = ""
     region r {
-        let Ok(doc) = std.json.parse(r, clone(raw)) else {
+        let Ok(doc) = std.json.parse(r, raw) else {
             return Error("not JSON: \(raw)")
         }
         render(doc, mut out)
@@ -454,40 +460,55 @@ fn canon(raw: String) -> Result[String, String] {
 
 // The canonical JSON at pointer p of doc, or "" when doc has nothing there.
 fn at(doc: String, p: String) -> String {
-    let mut out = ""
     region r {
-        let Ok(d) = std.json.parse(r, clone(doc)) else {
+        let Ok(d) = std.json.parse(r, doc) else {
             return ""
         }
-        let Some(v) = std.json.pointer(d, p) else {
-            return ""
-        }
-        render(v, mut out)
+        at_json(d, p)
     }
+}
+
+fn at_json(doc: std.json.Json, p: String) -> String {
+    let Some(v) = std.json.pointer(doc, p) else {
+        return ""
+    }
+    let mut out = ""
+    render(v, mut out)
     take out
 }
 
 // The string at p, or "" when p holds no string.
 fn text_at(doc: String, p: String) -> String {
-    let mut out = ""
     region r {
-        let Ok(d) = std.json.parse(r, clone(doc)) else {
+        let Ok(d) = std.json.parse(r, doc) else {
             return ""
         }
-        let Some(v) = std.json.pointer(d, p) else {
-            return ""
-        }
-        let Some(t) = std.json.as_text(v) else {
-            return ""
-        }
-        string.push(mut out, t)
+        text_at_json(d, p)
     }
-    take out
+}
+
+fn text_at_json(doc: std.json.Json, p: String) -> String {
+    let Some(v) = std.json.pointer(doc, p) else {
+        return ""
+    }
+    let Some(t) = std.json.as_text(v) else {
+        return ""
+    }
+    clone(t)
 }
 
 // An integer at p, written either as a number or as a decimal string.
 fn int_at(doc: String, p: String) -> Option[i64] {
-    let v = at(doc, p)
+    region r {
+        let Ok(d) = std.json.parse(r, doc) else {
+            return None
+        }
+        int_at_json(d, p)
+    }
+}
+
+fn int_at_json(doc: std.json.Json, p: String) -> Option[i64] {
+    let v = at_json(doc, p)
     let digits = match string.strip_prefix(v, "\"") {
         Some(rest) => match string.rsplit_once(rest, "\"") {
             Some((inner, _)) => clone(inner),
@@ -511,28 +532,28 @@ fn num(doc: String, p: String) -> Result[i64, String] {
 
 fn count(doc: String, p: String) -> u64 {
     region r {
-        let Ok(d) = std.json.parse(r, clone(doc)) else {
+        let Ok(d) = std.json.parse(r, doc) else {
             return 0
         }
-        let Some(v) = std.json.pointer(d, p) else {
-            return 0
-        }
-        option.unwrap_or(std.json.array_len(v), 0)
+        count_json(d, p)
     }
+}
+
+fn count_json(doc: std.json.Json, p: String) -> u64 {
+    let Some(v) = std.json.pointer(doc, p) else {
+        return 0
+    }
+    option.unwrap_or(std.json.array_len(v), 0)
 }
 
 fn quote(s: String) -> String {
     std.json.quote(s)
 }
 
-fn by_key(a: Pair, b: Pair) -> Order {
-    order.compare(a.key, b.key)
-}
-
 fn replace_at(doc: String, target: String, value: String) -> String {
     let mut out = ""
     region r {
-        let Ok(d) = std.json.parse(r, clone(doc)) else {
+        let Ok(d) = std.json.parse(r, doc) else {
             return clone(doc)
         }
         render_into(d, "", target, value, mut out)

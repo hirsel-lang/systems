@@ -179,3 +179,44 @@ fn workflow_revision(
 ) -> Result[(), String] waits {
     report(out, workflow(context(root, x, net, clock, random, tasks, "revision")?, "revision"))
 }
+
+@test
+fn canonical_members_and_replacements() {
+    let raw = "{\"z\":0,\"x\":1,\"a\":[{},true],\"\\u0078\":{\"b\":2,\"b\":3}}"
+    assert(canon(raw) == Ok("{\"a\":[{},true],\"x\":{\"b\":3},\"z\":0}"))
+    assert(replace_at(raw, "/x/b", "false") == "{\"a\":[{},true],\"x\":{\"b\":false},\"z\":0}")
+    assert(replace_at("invalid", "/x", "true") == "invalid")
+    let mut keys = "{"
+    for i in 0u64 .. 128 {
+        string.push(mut keys, "\"k\(i % 31)\":\(i),")
+    }
+    string.push(mut keys, "\"end\":true}")
+    let sorted = result.unwrap(canon(keys))
+    for k in 0u64 .. 31 {
+        assert(at(sorted, "/k\(k)") == "\(k + (127 - k) / 31 * 31)")
+    }
+    assert(canon(sorted) == Ok(clone(sorted)))
+}
+
+@test
+fn workflow_and_journal_fields() {
+    let ok = "{\"disposition\":{\"tag\":\"Confirmed\"}}"
+    let dead = "{\"disposition\":{\"tag\":\"Dead\"}}"
+    assert(holds("{\"targets\":[\(ok),\(ok),\(ok)]}", AllConfirmed))
+    for row in [clone(dead), "{}", "null"] {
+        let v = "{\"targets\":[\(ok),\(ok),\(row)]}"
+        assert(!holds(v, AllConfirmed))
+        assert(holds(v, AnyDead) == (row == dead))
+    }
+    assert(holds(
+        "{\"status\":{\"tag\":\"Held\"},\"job\":{\"phase\":{\"tag\":\"Reconcile\"}}}",
+        HeldReconcile,
+    ))
+    assert(holds("{\"quota\":{\"free\":\"3\"}}", FreeSlots(3)))
+    assert(!holds("{\"quota\":{\"free\":null}}", FreeSlots(0)))
+    let group = "{\"kind\":\"complete\",\"rows\":[{\"z\":2,\"a\":1}]}"
+    assert(cut_rows("{\"groups\":[\(group)],\"outcomes\":[]}", 2) == Ok("[{\"a\":1,\"z\":2}]"))
+    assert(cut_rows("{}", 2) == Error("M2 groups: {}"))
+    let bad = "{\"groups\":[\(group)],\"outcomes\":[1]}"
+    assert(cut_rows(bad, 2) == Error("M2 cut: \(bad)"))
+}

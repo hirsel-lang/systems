@@ -157,32 +157,44 @@ fn recover(d: Desk, held: String) -> Result[(), String] waits {
 }
 
 fn holds(v: String, want: Want) -> bool {
+    region r {
+        let Ok(doc) = std.json.parse(r, v) else {
+            return match want {
+                HoldTag(tag) | StatusTag(tag) => tag == "",
+                _ => false,
+            }
+        }
+        holds_json(doc, want)
+    }
+}
+
+fn holds_json(v: std.json.Json, want: Want) -> bool {
     match want {
-        HoldTag(tag) => text_at(v, "/hold/value/tag") == tag,
-        StatusTag(tag) => text_at(v, "/status/tag") == tag,
+        HoldTag(tag) => text_at_json(v, "/hold/value/tag") == tag,
+        StatusTag(tag) => text_at_json(v, "/status/tag") == tag,
         AnyDead => {
-            for k in 0u64 .. count(v, "/targets") {
-                if text_at(v, "/targets/\(k)/disposition/tag") == "Dead" {
+            for k in 0u64 .. count_json(v, "/targets") {
+                if text_at_json(v, "/targets/\(k)/disposition/tag") == "Dead" {
                     return true
                 }
             }
             false
         },
         AllConfirmed => {
-            if count(v, "/targets") != 3 {
+            if count_json(v, "/targets") != 3 {
                 return false
             }
             for k in 0u64 .. 3 {
-                if text_at(v, "/targets/\(k)/disposition/tag") != "Confirmed" {
+                if text_at_json(v, "/targets/\(k)/disposition/tag") != "Confirmed" {
                     return false
                 }
             }
             true
         },
-        HeldReconcile => text_at(v, "/status/tag") == "Held"
-            && text_at(v, "/job/phase/tag") == "Reconcile",
-        PartnerLatest(n) => int_at(v, "/partner/value/latest/version") == Some(n),
-        FreeSlots(n) => int_at(v, "/quota/free") == Some(n),
+        HeldReconcile => text_at_json(v, "/status/tag") == "Held"
+            && text_at_json(v, "/job/phase/tag") == "Reconcile",
+        PartnerLatest(n) => int_at_json(v, "/partner/value/latest/version") == Some(n),
+        FreeSlots(n) => int_at_json(v, "/quota/free") == Some(n),
     }
 }
 
