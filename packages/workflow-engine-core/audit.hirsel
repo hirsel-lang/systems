@@ -12,120 +12,334 @@ pub type Audit: codec {
     first_failure: Option[world.Failure]
 }
 
-fn violation(mut a: Audit, j: u64, key: String, expected: String, actual: String) {
+fn violation(mut a: Audit, j: u64, take key: String, take expected: String, take actual: String) {
     if a.first_failure == None {
         a
             .first_failure = Some(world.Failure(
             tick: a.checked_cut,
             job: j,
-            key: string.from(key),
-            expected: string.from(expected),
-            observed: string.from(actual),
+            key: take key,
+            expected: take expected,
+            observed: take actual,
         ))
     }
 }
 
+fn is_pair(value: Option[world.Pair], pair: world.Pair) -> bool {
+    match value {
+        Some(actual) => actual == pair,
+        None => false,
+    }
+}
+
 fn versions(p: world.Partner) -> bool {
-    let mut prior: Option[world.Pair] = None
-    for cmp in p.comparisons {
-        if prior != cmp.before {
+    let comparisons = list.len(p.comparisons)
+    for i in 0u64 .. comparisons {
+        let cmp = view p.comparisons[i]
+        if i == 0 {
+            if cmp.before != None {
+                return false
+            }
+        } else if p.comparisons[i - 1].after != cmp.before {
             return false
         }
         if let Some(old) = cmp.before {
-            if cmp.sent.version <= old.version && cmp.after != cmp.before {
-                return false
-            }
-            if cmp.sent.version > old.version && cmp.after != Some(clone(cmp.sent)) {
-                return false
-            }
-        } else if cmp.after != Some(clone(cmp.sent)) {
-            return false
-        }
-        prior = clone(cmp.after)
-    }
-    if prior != p.sink {
-        return false
-    }
-    let mut previous = 0u64
-    for pair in p.writes {
-        if pair.version <= previous {
-            return false
-        }
-        let mut found = false
-        for s in p.staged {
-            if s == pair {
-                found = true
+            if cmp.sent.version <= old.version {
+                if cmp.after != cmp.before {
+                    return false
+                }
+                continue
             }
         }
-        if !found {
+        if !is_pair(cmp.after, cmp.sent) {
             return false
         }
-        previous = pair.version
     }
-    let n = list.len(p.writes)
-    if n == 0 {
+    if comparisons == 0 {
         if p.sink != None {
             return false
         }
-    } else if p.sink != Some(clone(p.writes[n - 1])) {
+    } else if p.comparisons[comparisons - 1].after != p.sink {
         return false
     }
     if list.len(p.staged) != p.high_water || p.high_water == 0 {
         return false
     }
-    let latest: world.Pair = clone(p.staged[p.high_water - 1])
+    if list.len(p.writes) == 0 {
+        return p.sink == None && p.drain && is_pair(p.pending, p.staged[p.high_water - 1])
+    }
+    let mut previous = 0u64
+    let mut misses = 0u64
+    let mut staged: Map[u64, (world.Pair, u64)] = map.new()
+    for pair in p.writes {
+        if pair.version <= previous {
+            return false
+        }
+        previous = pair.version
+        if pair.version <= p.high_water && p.staged[pair.version - 1] == pair {
+            continue
+        }
+        if p.high_water <= 8 || misses < 2 {
+            if !list.contains(p.staged, pair) {
+                return false
+            }
+            misses += 1
+            continue
+        }
+        if map.len(staged) == 0 {
+            map.reserve(mut staged, p.high_water)
+            for item in p.staged {
+                let _ = record(mut staged, clone(item), named_key(item.version, item.value))
+            }
+        }
+        if frequency(staged, pair, named_key(pair.version, pair.value)) == 0 {
+            return false
+        }
+    }
+    let n = list.len(p.writes)
+    if !is_pair(p.sink, p.writes[n - 1]) {
+        return false
+    }
+    let latest = view p.staged[p.high_water - 1]
     if let Some(work) = p.pending {
         return work == latest && p.drain
     }
-    p.sink == Some(take latest) && !p.drain
+    is_pair(p.sink, latest) && !p.drain
 }
 
-fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
-    let mut admissions = 0u64
+type Delivery: plain {
+    sent: u64,
+    current: u64,
+    invalid: bool,
+    effects: u64,
+    matching: u64
+}
+
+type Evidence: plain {
+    unique: bool,
+    admissions: u64,
+    queued: u64,
+    charges: u64,
+    receipts: u64,
+    targets: Inline[Delivery, 3]
+}
+
+fn named_key(id: u64, name: String) -> u64 {
+    id ^ std.crc64avro.fingerprint(string.as_bytes(name))
+}
+
+fn step_key(step: world.StepId) -> u64 {
+    let run = view step.run
+    run.version
+        ^ int.rotate_left(run.index, 11)
+        ^ int.rotate_left(step.index, 22)
+        ^ int.rotate_left(run.store_hi, 33)
+        ^ int.rotate_left(run.store_lo, 44)
+        ^ int.rotate_left((int.widen(run.branch) : u64), 55)
+}
+
+fn locate[K: key](counts: Map[u64, (K, u64)], key: K, fingerprint: u64) -> (u64, u64) {
+    let mut slot = fingerprint
+    while let Some((stored, n)) = map.get(counts, slot) {
+        if stored == key {
+            return (slot, n)
+        }
+        slot = int.wrapping_add(slot, 1u64)
+    }
+    (slot, 0)
+}
+
+fn frequency[K: key](counts: Map[u64, (K, u64)], key: K, fingerprint: u64) -> u64 {
+    locate(counts, key, fingerprint).1
+}
+
+fn record[K: key](mut counts: Map[u64, (K, u64)], take key: K, fingerprint: u64) -> u64 {
+    let (slot, prior) = locate(counts, key, fingerprint)
+    map.insert(mut counts, slot, (take key, prior + 1))
+    prior
+}
+
+fn job_slot(w: world.World, jobs: Map[u64, u64], id: u64) -> Option[u64] {
+    if map.len(jobs) > 0 {
+        return option.copied(map.get(jobs, id))
+    }
+    if list.len(w.jobs) > 0 && id >= w.jobs[0].id {
+        let i = id - w.jobs[0].id
+        if i < list.len(w.jobs) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn target_index(j: world.Job, name: String) -> Option[u64] {
+    if list.len(j.targets) == 3 {
+        for k in 0u64 .. 3u64 {
+            if j.targets[k].name == name {
+                return Some(k)
+            }
+        }
+    }
+    None
+}
+
+fn target_slot(w: world.World, jobs: Map[u64, u64], id: u64, name: String) -> Option[(u64, u64)] {
+    if let Some(i) = job_slot(w, jobs, id) {
+        if let Some(k) = target_index(w.jobs[i], name) {
+            return Some((i, k))
+        }
+    }
+    None
+}
+
+fn duplicate_charge(mut a: Audit, id: u64, prior: u64) {
+    if prior > 0 {
+        a.duplicates += prior
+        violation(mut a, id, "PSP effect", "one charge", "duplicate charge")
+    }
+}
+
+fn duplicate_effect(mut a: Audit, e: world.Effect, prior: u64) {
+    if prior > 0 {
+        a.duplicates += prior
+        if a.first_failure == None {
+            violation(mut a, e.job, clone(e.target), "one effect", "duplicate effect")
+        }
+    }
+}
+
+fn charge(j: world.Job, paid: fulfillment.Charge, mut row: Evidence) -> bool {
+    if !fulfillment.matches(j.terms, j.provider_key, paid) {
+        return false
+    }
+    if let Some(r) = j.charge_receipt {
+        if r == paid {
+            row.receipts += 1
+        }
+    }
+    j.sends > 0
+}
+
+fn effect(t: world.Target, e: world.Effect, mut d: Delivery) -> u64 {
+    if t.receiver_key == e.key {
+        d.matching += 1
+    }
+    d.effects += 1
+    d.effects - 1
+}
+
+fn delivery(t: world.Target, attempt: world.DeliveryAttempt, mut d: Delivery) {
+    if attempt.key != t.receiver_key || attempt.generation > t.generation {
+        d.invalid = true
+    }
+    d.sent += 1
+    if attempt.generation == t.generation {
+        d.current += 1
+    }
+}
+
+fn empty_evidence() -> Evidence {
+    let empty = Delivery(sent: 0, current: 0, invalid: false, effects: 0, matching: 0)
+    Evidence(unique: true, admissions: 0, queued: 0, charges: 0, receipts: 0, targets: [empty; 3])
+}
+
+fn evidence(w: world.World, mut a: Audit) -> (List[Evidence], bool) {
+    let mut jobs: Map[u64, u64] = map.new()
+    let mut rows: List[Evidence] = list.with_capacity(list.len(w.jobs))
+    let empty = empty_evidence()
+    let mut contiguous = true
+    for i in 0u64 .. list.len(w.jobs) {
+        let id = w.jobs[i].id
+        if id < w.jobs[0].id || id - w.jobs[0].id != i {
+            contiguous = false
+        }
+        list.push(mut rows, empty)
+    }
+    if !contiguous {
+        map.reserve(mut jobs, list.len(w.jobs))
+        for i in 0u64 .. list.len(w.jobs) {
+            let id = w.jobs[i].id
+            if let Some(first) = map.get(jobs, id) {
+                rows[first].unique = false
+                rows[i].unique = false
+            } else {
+                map.insert(mut jobs, id, i)
+            }
+        }
+    }
     for r in w.admissions {
-        if r.terms == j.terms && r.ordinal == j.ordinal {
-            admissions += 1
+        if let Some(i) = job_slot(w, jobs, r.terms.job) {
+            let j = view w.jobs[i]
+            if r.ordinal == j.ordinal && r.terms == j.terms {
+                rows[i].admissions += 1
+            }
         }
     }
-    let mut jobs = 0u64
-    for other in w.jobs {
-        if other.id == j.id {
-            jobs += 1
-        }
-    }
-    if admissions != 1 || jobs != 1 || j.id != j.terms.job {
-        return false
-    }
-    let mut queued = 0u64
     for id in w.queue {
-        if id == j.id {
-            queued += 1
+        if let Some(i) = job_slot(w, jobs, id) {
+            rows[i].queued += 1
         }
     }
-    let mut runs = 0u64
-    for id in w.runs {
-        if j.step_id == Some(clone(id)) {
-            runs += 1
+    let mut owned = true
+    let mut unowned: Map[u64, u64] = map.new()
+    for paid in w.provider {
+        let id = paid.terms.job
+        let owner = job_slot(w, jobs, id)
+        let prior = if let Some(i) = owner {
+            rows[i].charges += 1
+            rows[i].charges - 1
+        } else {
+            let n = map.get_or(unowned, id, 0u64)
+            map.insert(mut unowned, id, n + 1)
+            n
+        }
+        duplicate_charge(mut a, id, prior)
+        let Some(i) = owner else {
+            owned = false
+            continue
+        }
+        if !charge(w.jobs[i], paid, mut rows[i]) {
+            owned = false
         }
     }
-    if queued
-        != (
-            if j.work == Dispatch {
-                1u64
-            } else {
-                0u64
-            }
-        ) {
+    let mut unmatched: Map[u64, ((u64, String), u64)] = map.new()
+    for e in w.effects {
+        let prior = if let Some((i, k)) = target_slot(w, jobs, e.job, e.target) {
+            effect(w.jobs[i].targets[k], e, mut rows[i].targets[k])
+        } else {
+            record(mut unmatched, (e.job, clone(e.target)), named_key(e.job, e.target))
+        }
+        duplicate_effect(mut a, e, prior)
+    }
+    for attempt in w.attempts {
+        if let Some((i, k)) = target_slot(w, jobs, attempt.job, attempt.target) {
+            delivery(w.jobs[i].targets[k], attempt, mut rows[i].targets[k])
+        }
+    }
+    (take rows, owned)
+}
+
+fn expected_queue(j: world.Job) -> u64 {
+    if j.work == Dispatch {
+        1
+    } else {
+        0
+    }
+}
+
+fn expected_runs(j: world.Job) -> u64 {
+    if j.step_id != None && j.terminal_outcome == None {
+        1
+    } else {
+        0
+    }
+}
+
+fn obligations(j: world.Job, row: Evidence, runs: u64, held: bool, active: bool) -> bool {
+    if row.admissions != 1 || !row.unique || j.id != j.terms.job {
         return false
     }
-    if runs
-        != (
-            if j.step_id != None && j.terminal_outcome == None {
-                1u64
-            } else {
-                0u64
-            }
-        ) {
+    if row.queued != expected_queue(j) || runs != expected_runs(j) {
         return false
     }
     if j.partner.pending != None && !j.partner.drain {
@@ -159,13 +373,7 @@ fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
             && list.len(j.targets) == 0
     }
     if let Some(r) = j.charge_receipt {
-        let mut matches = 0u64
-        for paid in w.provider {
-            if paid == r && r.terms == j.terms && r.key == j.provider_key {
-                matches += 1
-            }
-        }
-        if matches != 1 {
+        if row.receipts != 1 {
             return false
         }
         if !r.approved {
@@ -179,88 +387,37 @@ fn obligations(w: world.World, j: world.Job, held: bool, active: bool) -> bool {
     if active || held || list.len(j.targets) != 3 || j.terminal_outcome == None {
         return false
     }
-    for name in ["warehouse", "receipt_email", "analytics"] {
-        let mut n = 0u64
-        for t in j.targets {
-            if t.name == name {
-                n += 1
-                let mut sent = 0u64
-                let mut generation_sends = 0u64
-                for attempt in w.attempts {
-                    if attempt.job == j.id && attempt.target == name {
-                        if attempt.key != t.receiver_key || attempt.generation > t.generation {
-                            return false
-                        }
-                        sent += 1
-                        if attempt.generation == t.generation {
-                            generation_sends += 1
-                        }
-                    }
-                }
-                if t.sends != sent || t.attempts != generation_sends {
-                    return false
-                }
-                let mut effects = 0u64
-                for e in w.effects {
-                    if e.job == j.id && e.target == name && e.key == t.receiver_key {
-                        effects += 1
-                    }
-                }
-                if effects != t.applies || t.acks > effects {
-                    return false
-                }
-                if t.disposition == Acked && (t.acks != 1 || t.receipt == None) {
-                    return false
-                }
-                if t.disposition == DLQ && (t.reason == None || list.len(t.dead_history) == 0) {
-                    return false
-                }
-                if j.work == Done && t.disposition != Acked && t.disposition != DLQ {
-                    return false
-                }
+    let mut names = 0u64
+    for k in 0u64 .. 3u64 {
+        let t = view j.targets[k]
+        names = names
+            | match t.name {
+                "warehouse" => 1u64,
+                "receipt_email" => 2u64,
+                "analytics" => 4u64,
+                _ => return false,
             }
-        }
-        if n != 1 {
+        let d = view row.targets[k]
+        if d.invalid || t.sends != d.sent || t.attempts != d.current {
             return false
         }
+        if d.matching != t.applies || t.acks > d.matching {
+            return false
+        }
+        if t.disposition == Acked && (t.acks != 1 || t.receipt == None) {
+            return false
+        }
+        if t.disposition == DLQ && (t.reason == None || list.len(t.dead_history) == 0) {
+            return false
+        }
+        if j.work == Done && t.disposition != Acked && t.disposition != DLQ {
+            return false
+        }
+    }
+    if names != 7 {
+        return false
     }
     j.work == Deliver || (j.work == Done && j.partner.pending == None && !j.partner.drain)
-}
-
-// Also count from the obligation side: an extra wake or receiver write for an
-// unknown order would be invisible when checking only the admitted jobs.
-fn owned_evidence(w: world.World) -> bool {
-    let mut queued = 0u64
-    let mut runs = 0u64
-    let mut sends = 0u64
-    let mut effects = 0u64
-    for j in w.jobs {
-        if j.work == Dispatch {
-            queued += 1
-        }
-        if j.step_id != None && j.terminal_outcome == None {
-            runs += 1
-        }
-        for target in j.targets {
-            sends += target.sends
-            effects += target.applies
-        }
-    }
-    for r in w.provider {
-        let mut owned = false
-        for j in w.jobs {
-            if j.sends > 0 && j.terms == r.terms && j.provider_key == r.key {
-                owned = true
-            }
-        }
-        if !owned {
-            return false
-        }
-    }
-    queued == list.len(w.queue)
-        && runs == list.len(w.runs)
-        && sends == list.len(w.attempts)
-        && effects == list.len(w.effects)
 }
 
 pub fn inspect(w: world.World) -> Audit {
@@ -281,75 +438,12 @@ pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
         state_count: list.len(w.jobs),
         first_failure: clone(w.first_failure),
     )
-    for i in 0u64 .. list.len(w.provider) {
-        for k in 0u64 .. i {
-            if w.provider[i].terms.job == w.provider[k].terms.job {
-                a.duplicates += 1;
-                violation(
-                    mut a,
-                    w.provider[i].terms.job,
-                    "PSP effect",
-                    "one charge",
-                    "duplicate charge",
-                )
-            }
-        }
-    }
-    for i in 0u64 .. list.len(w.effects) {
-        for k in 0u64 .. i {
-            if w.effects[i].job == w.effects[k].job && w.effects[i].target == w.effects[k].target {
-                a.duplicates += 1;
-                violation(
-                    mut a,
-                    w.effects[i].job,
-                    w.effects[i].target,
-                    "one effect",
-                    "duplicate effect",
-                )
-            }
-        }
-    }
-    a.zero_duplicate_effects = a.duplicates == 0
-    for j in w.jobs {
-        let mut held = false
-        let mut active = false
-        if let Some(row) = j.slot {
-            let t = view row.participant.terms
-            if t != fulfillment.slot(j.terms, 60000) {
-                a.quota_conservation = false
-            }
-            held = row.participant.state == Prepared
-            active = row.participant.state == Committed && row.released == None
-            if held {
-                a.held_terms += t.amount
-            }
-            if active {
-                a.active_terms += t.amount
-            }
-        }
-        if j.sends > 0 && j.charge_receipt == None && !active {
-            a.quota_conservation = false
-        }
-        if !versions(j.partner) {
-            a.monotone_partner_versions = false
-            violation(
-                mut a,
-                j.id,
-                "partner",
-                "staged versions in increasing sink commit order",
-                "invalid sink or pending pair",
-            )
-        }
-        if !obligations(w, j, held, active) {
-            a.no_lost_obligations = false
-            violation(
-                mut a,
-                j.id,
-                "job",
-                "one disposition per obligation",
-                "missing or inconsistent evidence",
-            )
-        }
+    let owned = if list.len(w.jobs) == 0 && list.len(w.provider) == 0 && list.len(w.effects) == 0 {
+        list.len(w.queue) == 0 && list.len(w.runs) == 0 && list.len(w.attempts) == 0
+    } else if list.len(w.jobs) == 1 {
+        audit_one(w, mut a)
+    } else {
+        audit_jobs(w, mut a)
     }
     a
         .quota_conservation = a.quota_conservation
@@ -363,7 +457,7 @@ pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
     if !a.quota_conservation {
         violation(mut a, 0, "psp-slots", "three conserved slots", "row or counter mismatch")
     }
-    if !owned_evidence(w) {
+    if !owned {
         a.no_lost_obligations = false
         violation(
             mut a,
@@ -378,4 +472,184 @@ pub fn inspect_capacity(w: world.World, capacity: u64) -> Audit {
         violation(mut a, 0, "admissions", "one job per receipt", "unequal counts")
     }
     take a
+}
+
+fn audit_one(w: world.World, mut a: Audit) -> bool {
+    let j = view w.jobs[0]
+    let mut row = empty_evidence()
+    for r in w.admissions {
+        if r.terms.job == j.id && r.ordinal == j.ordinal && r.terms == j.terms {
+            row.admissions += 1
+        }
+    }
+    for id in w.queue {
+        if id == j.id {
+            row.queued += 1
+        }
+    }
+    let owned = (list.len(w.provider) == 0 && list.len(w.effects) == 0 && list.len(w.attempts) == 0)
+        || audit_receipts(w, j, mut row, mut a)
+    let mut scheduled = 0u64
+    if let Some(step) = j.step_id {
+        for run in w.runs {
+            if run == step {
+                scheduled += 1
+            }
+        }
+    }
+    a.zero_duplicate_effects = a.duplicates == 0
+    let mut expected_sends = 0u64
+    let mut expected_effects = 0u64
+    for target in j.targets {
+        expected_sends += target.sends
+        expected_effects += target.applies
+    }
+    audit_job(j, row, scheduled, mut a)
+    owned
+        && list.len(w.queue) == expected_queue(j)
+        && list.len(w.runs) == expected_runs(j)
+        && expected_sends == list.len(w.attempts)
+        && expected_effects == list.len(w.effects)
+}
+
+fn audit_receipts(w: world.World, j: world.Job, mut row: Evidence, mut a: Audit) -> bool {
+    let mut owned = true
+    let mut first_id: Option[u64] = None
+    let mut unowned: Map[u64, u64] = map.new()
+    for paid in w.provider {
+        let id = paid.terms.job
+        let prior = if id == j.id {
+            if !charge(j, paid, mut row) {
+                owned = false
+            }
+            row.charges += 1
+            row.charges - 1
+        } else if let Some(first) = first_id {
+            let n = map.get_or(unowned, id, 0u64)
+            map.insert(mut unowned, id, n + 1)
+            if first == id {
+                n + 1
+            } else {
+                n
+            }
+        } else {
+            owned = false
+            first_id = Some(id)
+            0u64
+        }
+        duplicate_charge(mut a, id, prior)
+    }
+    let mut first_effect: Option[u64] = None
+    let mut unmatched: Map[u64, ((u64, String), u64)] = map.new()
+    for i in 0u64 .. list.len(w.effects) {
+        let e = view w.effects[i]
+        let index = if e.job == j.id {
+            target_index(j, e.target)
+        } else {
+            None
+        }
+        let prior = if let Some(k) = index {
+            effect(j.targets[k], e, mut row.targets[k])
+        } else if let Some(first) = first_effect {
+            let n = record(mut unmatched, (e.job, clone(e.target)), named_key(e.job, e.target))
+            if w.effects[first].job == e.job && w.effects[first].target == e.target {
+                n + 1
+            } else {
+                n
+            }
+        } else {
+            first_effect = Some(i)
+            0u64
+        }
+        duplicate_effect(mut a, e, prior)
+    }
+    for attempt in w.attempts {
+        if attempt.job == j.id {
+            if let Some(k) = target_index(j, attempt.target) {
+                delivery(j.targets[k], attempt, mut row.targets[k])
+            }
+        }
+    }
+    owned
+}
+
+fn audit_jobs(w: world.World, mut a: Audit) -> bool {
+    let (take rows, owned) = evidence(w, mut a)
+    a.zero_duplicate_effects = a.duplicates == 0
+    let mut by_step: Map[u64, (world.StepId, u64)] = map.new()
+    if list.len(w.runs) > 1 {
+        map.reserve(mut by_step, list.len(w.runs))
+        for step in w.runs {
+            let _ = record(mut by_step, clone(step), step_key(step))
+        }
+    }
+    let mut queued = 0u64
+    let mut runs = 0u64
+    let mut sends = 0u64
+    let mut effects = 0u64
+    for i in 0u64 .. list.len(w.jobs) {
+        let j = view w.jobs[i]
+        queued += expected_queue(j)
+        runs += expected_runs(j)
+        let mut scheduled = 0u64
+        if let Some(step) = j.step_id {
+            if list.len(w.runs) == 1 && w.runs[0] == step {
+                scheduled = 1
+            } else if list.len(w.runs) > 1 {
+                scheduled = frequency(by_step, step, step_key(step))
+            }
+        }
+        for target in j.targets {
+            sends += target.sends
+            effects += target.applies
+        }
+        audit_job(j, rows[i], scheduled, mut a)
+    }
+    owned
+        && queued == list.len(w.queue)
+        && runs == list.len(w.runs)
+        && sends == list.len(w.attempts)
+        && effects == list.len(w.effects)
+}
+
+fn audit_job(j: world.Job, facts: Evidence, scheduled: u64, mut a: Audit) {
+    let mut held = false
+    let mut active = false
+    if let Some(row) = j.slot {
+        let t = view row.participant.terms
+        if t != fulfillment.slot(j.terms, 60000) {
+            a.quota_conservation = false
+        }
+        held = row.participant.state == Prepared
+        active = row.participant.state == Committed && row.released == None
+        if held {
+            a.held_terms += t.amount
+        }
+        if active {
+            a.active_terms += t.amount
+        }
+    }
+    if j.sends > 0 && j.charge_receipt == None && !active {
+        a.quota_conservation = false
+    }
+    if !versions(j.partner) {
+        a.monotone_partner_versions = false
+        violation(
+            mut a,
+            j.id,
+            "partner",
+            "staged versions in increasing sink commit order",
+            "invalid sink or pending pair",
+        )
+    }
+    if !obligations(j, facts, scheduled, held, active) {
+        a.no_lost_obligations = false
+        violation(
+            mut a,
+            j.id,
+            "job",
+            "one disposition per obligation",
+            "missing or inconsistent evidence",
+        )
+    }
 }

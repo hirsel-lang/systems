@@ -179,3 +179,85 @@ fn missing_dispatch_run_or_drain_fails_the_cut() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn duplicate_pairs_preserve_failure_order_across_evidence() -> Result[(), ()] {
+    let mut w = world.fresh(Happy)
+    for id in [91u64, 13u64, 47u64, 91u64, 47u64, 91u64] {
+        list.push(
+            mut w.effects,
+            world.Effect(job: id, target: "other", key: fulfillment.encode(id)),
+        )
+    }
+    let effects = checker.inspect(w)
+    let first = option.unwrap(clone(effects.first_failure))
+    if effects.duplicates != 4
+        || first.job != 91
+        || first.key != "other"
+        || effects.no_lost_obligations {
+        fail("unowned duplicate effects lost their pair count or input order")
+    }
+    for id in [13u64, 47u64, 47u64, 13u64, 47u64] {
+        list.push(
+            mut w.provider,
+            fulfillment.Charge(terms: fulfillment.terms(id), key: b"key", approved: true),
+        )
+    }
+    let both = checker.inspect(w)
+    let charge = option.unwrap(clone(both.first_failure))
+    if both.duplicates != 8
+        || charge.job != 47
+        || charge.key != "PSP effect"
+        || both.zero_duplicate_effects {
+        fail("provider duplicates must precede receiver duplicates")
+    }
+    w.first_failure = Some(clone(first))
+    let prior = checker.inspect(w)
+    if prior.first_failure != w.first_failure || prior.duplicates != 8 {
+        fail("an existing failure must survive the full duplicate count")
+    }
+    Ok(())
+}
+
+@test
+fn staged_membership_uses_the_whole_pair_in_any_order() -> Result[(), ()] {
+    let mut w = world.init(Happy)
+    for version in 2u64 .. 17u64 {
+        let pair = world.Pair(version, value: "status")
+        list.push(mut w.jobs[0].partner.staged, clone(pair))
+        world.cas(mut w.jobs[0].partner, pair)
+    }
+    w.jobs[0].partner.high_water = 16
+    w.jobs[0].partner.pending = None
+    w.jobs[0].partner.drain = false
+    list.swap(mut w.jobs[0].partner.staged, 2, 13)
+    check(w)
+    w.jobs[0].partner.staged[13].value = "different"
+    let a = checker.inspect(w)
+    if a.monotone_partner_versions || option.unwrap(clone(a.first_failure)).key != "partner" {
+        fail("a matching version with different content escaped the audit")
+    }
+    Ok(())
+}
+
+@test
+fn reordered_jobs_keep_their_evidence_and_first_duplicate() -> Result[(), ()] {
+    let mut w = world.init(Burst)
+    drain(mut w)
+    list.swap(mut w.jobs, 0, 5)
+    list.swap(mut w.jobs[0].targets, 0, 2)
+    list.swap(mut w.admissions, 1, 4)
+    check(w)
+    let id = w.jobs[0].id
+    w.jobs[5].id = id
+    w.jobs[1].partner.high_water = 0
+    let a = checker.inspect(w)
+    let failure = option.unwrap(clone(a.first_failure))
+    if a.no_lost_obligations
+        || a.monotone_partner_versions
+        || failure.job != id
+        || failure.key != "job" {
+        fail("duplicate job must invalidate its first row before the next partner failure")
+    }
+    Ok(())
+}
