@@ -83,6 +83,11 @@ jobs:
         packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net
         packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net
         packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
+        hirsel.ai/workflow_engine_core@1/laws/duplicate_pairs_preserve_failure_order_across_evidence
+        hirsel.ai/workflow_engine_core@1/laws/reordered_jobs_keep_their_evidence_and_first_duplicate
+        hirsel.ai/workflow_engine_core@1/laws/staged_membership_uses_the_whole_pair_in_any_order
+        hirsel.ai/systems_harness@1/main/canonical_members_and_replacements
+        hirsel.ai/systems_harness@1/main/workflow_and_journal_fields
       floors: >-
         {"packages/payment-ledger-core": 8,
          "packages/workflow-engine-core": 8,
