@@ -21,6 +21,11 @@ jobs:
       seed: bootstrap-e53f1099
       seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
       required: |-
+        hirsel.ai/workflow_engine_core@1/laws/duplicate_pairs_preserve_failure_order_across_evidence
+        hirsel.ai/workflow_engine_core@1/laws/reordered_jobs_keep_their_evidence_and_first_duplicate
+        hirsel.ai/workflow_engine_core@1/laws/staged_membership_uses_the_whole_pair_in_any_order
+        hirsel.ai/systems_harness@1/main/canonical_members_and_replacements
+        hirsel.ai/systems_harness@1/main/workflow_and_journal_fields
         hirsel.ai/payment_ledger_core@1/world/checkout_takeover_and_credit_replay
         hirsel.ai/payment_ledger_core@1/world/cold_receipts_survive_packing
         hirsel.ai/payment_ledger_core@1/world/epoch_survives_round_trip
@@ -83,11 +88,6 @@ jobs:
         packages/payment-ledger-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Telemetry --grant Net
         packages/workflow-engine-place --grant Dir --grant Clock --grant Random --grant Tasks --grant Net
         packages/systems-harness --grant Dir --grant "Exec=build/harness/exec.hdata hirsel,find" --grant Clock --grant Random --grant Tasks --grant Net --grant Stderr
-        hirsel.ai/workflow_engine_core@1/laws/duplicate_pairs_preserve_failure_order_across_evidence
-        hirsel.ai/workflow_engine_core@1/laws/reordered_jobs_keep_their_evidence_and_first_duplicate
-        hirsel.ai/workflow_engine_core@1/laws/staged_membership_uses_the_whole_pair_in_any_order
-        hirsel.ai/systems_harness@1/main/canonical_members_and_replacements
-        hirsel.ai/systems_harness@1/main/workflow_and_journal_fields
       floors: >-
         {"packages/payment-ledger-core": 8,
          "packages/workflow-engine-core": 8,
