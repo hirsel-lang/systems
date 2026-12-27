@@ -139,36 +139,35 @@ fn body(
     let proof = match cmd.original {
         Some(saved) => {
             let q = Query(terms: clone(cmd.terms), original: clone(saved))
-            match runner.steps.keyed(mut ctx, (clone(q) : Query), code.describe(reconcile)) {
-                Error(
-                    InDoubt(doubt),
-                ) => runner.steps.resolve_keyed(
+            let first = runner.steps.keyed(mut ctx, (clone(q) : Query), code.describe(reconcile))
+            if let Error(InDoubt(doubt)) = first {
+                runner.steps.resolve_keyed(
                     mut ctx,
                     doubt,
                     (clone(q) : Query),
                     code.describe(reconcile),
                     code.describe(reconcile),
-                )?,
-                other => (clone(other) : Result[Observation, runner.steps.StepError[()]])?
+                )?
+            } else {
+                (clone(first) : Result[Observation, runner.steps.StepError[()]])?
             }
         },
         None => {
-            match runner.steps.keyed(
+            let first = runner.steps.keyed(
                 mut ctx,
                 (clone(cmd.terms) : Terms),
                 code.describe(send_charge),
-            ) {
-                Error(
-                    InDoubt(doubt),
-                ) if request
-                    .1 => runner.steps.resolve_keyed(
+            )
+            if let Error(InDoubt(doubt)) = first && request.1 {
+                runner.steps.resolve_keyed(
                     mut ctx,
                     doubt,
                     (clone(cmd.terms) : Terms),
                     code.describe(send_charge),
                     code.describe(lookup_charge),
-                )?,
-                other => (clone(other) : Result[Observation, runner.steps.StepError[()]])?
+                )?
+            } else {
+                (clone(first) : Result[Observation, runner.steps.StepError[()]])?
             }
         },
     }
@@ -352,7 +351,9 @@ fn charge(g: Grant, c: runner.Caller, take cmd: Call) -> Result[(), Capacity] wa
         Ok(()) => (),
         Error(InDoubt(_)) => (),
         Error(StaleAttempt) => (),
-        Error(_) => fail("charge step refused before settlement")
+        Error(
+            runner.steps.Callback(..) | runner.steps.Cancelled | runner.steps.Cap,
+        ) => fail("charge step refused before settlement")
     }
     let _ = take pool
     Ok(())
@@ -496,7 +497,7 @@ fn delivered(mut tx: store.Tx, h: Tables, ack: coordination.delivery.Ack) -> Res
         Publish(
             _,
         ) => coordination.outbox.acknowledge(mut tx, h.outbox, h.workers, routes(), ack) ?=> |_| (),
-        _ => return Error(())
+        coordination.delivery.Participant(..) => return Error(())
     }
     Ok(())
 }

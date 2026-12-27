@@ -161,7 +161,11 @@ fn holds(v: String, want: Want) -> bool {
         let Ok(doc) = std.json.parse(r, v) else {
             return match want {
                 HoldTag(tag) | StatusTag(tag) => tag == "",
-                _ => false,
+                main.AnyDead
+                    | main.AllConfirmed
+                    | main.HeldReconcile
+                    | main.PartnerLatest(..)
+                    | main.FreeSlots(..) => false,
             }
         }
         holds_json(doc, want)

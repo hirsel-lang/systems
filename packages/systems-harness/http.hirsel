@@ -46,7 +46,7 @@ fn read_request(mut reader: ReadHalf, until: Until) -> Result[Request, String] w
         match std.http1.resume(input, mut head, mut cursor) {
             Complete => break,
             Partial => continue,
-            _ => return Error("bad request"),
+            std.http1.Bad | std.http1.TooLarge => return Error("bad request"),
         }
     }
     let mut headers: List[Header] = list.new()

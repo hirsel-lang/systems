@@ -64,7 +64,7 @@ fn start_place(
     }
     match task.join(take running) {
         Ok(Error(reason)) => fail(runner.start_text(reason)),
-        _ => fail("the ledger Place did not reach Ready"),
+        Ok(Ok(..) | Error(..)) | Error(..) => fail("the ledger Place did not reach Ready"),
     }
 }
 

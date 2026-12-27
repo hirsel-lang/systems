@@ -470,7 +470,7 @@ fn delivery(mut w: World, ji: u64, first: u64) -> Option[String] {
                 }
                 return Some("Folded target receipt")
             },
-            _ => (),
+            Due | Acked | DLQ => (),
         }
         i += 1
         if i == n {
@@ -605,7 +605,7 @@ fn advance(mut w: World, i: u64, target_first: u64, publish: bool) -> Option[Str
                     } else {
                         None
                     },
-                    _ => fail("missing Finished"),
+                    Empty | Started(..) => fail("missing Finished"),
                 }
                 if let Some(take expected) = mismatch {
                     w.jobs[i].attempt += 1
@@ -616,7 +616,7 @@ fn advance(mut w: World, i: u64, target_first: u64, publish: bool) -> Option[Str
             }
             let (approved, take charge_copy) = match w.jobs[i].journal {
                 Finished(_, receipt) => (receipt.approved, clone(receipt)),
-                _ => fail("missing Finished"),
+                Empty | Started(..) => fail("missing Finished"),
             }
             w.jobs[i].charge_receipt = Some(take charge_copy)
             quota_change(mut w.pool, mut w.jobs[i], Completed, w.now_ms)
@@ -643,7 +643,7 @@ fn advance(mut w: World, i: u64, target_first: u64, publish: bool) -> Option[Str
             Some("Folded charge, released slot and staged deliveries")
         },
         Deliver => delivery(mut w, i, target_first),
-        _ => None,
+        Parked | Done => None,
     }
 }
 

@@ -32,9 +32,9 @@ fn posted(d: coreledger.ledger.Decision) -> u64 {
     match d {
         New(r) => match r.outcome {
             Posted(n) => n,
-            _ => fail("declined"),
+            coreledger.ledger.Declined(..) => fail("declined"),
         },
-        _ => fail("not a new posting"),
+        coreledger.ledger.Cached(..) | coreledger.ledger.Conflict(..) => fail("not a new posting"),
     }
 }
 
@@ -73,7 +73,10 @@ fn run(label: String, count: u64) -> u64 {
                 Some(clone(saved)),
             ) {
                 Cached(_) => 1,
-                _ => fail("the retry was not answered from its receipt"),
+                coreledger.ledger.New(..)
+                    | coreledger.ledger.Conflict(
+                        ..,
+                    ) => fail("the retry was not answered from its receipt"),
             },
             "bare-sha256" => int.widen(std.sha256.hash(block)[0]),
             "order-fingerprint" => int.widen(

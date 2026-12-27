@@ -93,7 +93,9 @@ fn claim(a: Auth, req: runner.ClaimRequest) -> Result[runner.Claimed, ()] {
         Publish(
             p,
         ) if p.writer == identity.caller.subject && a.local == b"partner" => Ok(take identity),
-        _ => Error(())
+        coordination.delivery.Participant(..)
+            | coordination.delivery.Notify(..)
+            | coordination.delivery.Publish(..) => Error(())
     }
 }
 
@@ -109,7 +111,9 @@ fn verify(
     match wire.operation {
         Notify(n) if n.producer == c.subject => Ok(()),
         Publish(p) if p.writer == c.subject => Ok(()),
-        _ => Error(())
+        coordination.delivery.Participant(..)
+            | coordination.delivery.Notify(..)
+            | coordination.delivery.Publish(..) => Error(())
     }
 }
 
@@ -145,7 +149,7 @@ fn receive(
                 ?=> |_| (),
         ),
         Publish(p) => Ok(coordination.outbox.publish(mut tx, h.partner, proof, p) ?=> |_| ()),
-        _ => Error(())
+        coordination.delivery.Participant(..) => Error(())
     }
 }
 
@@ -158,7 +162,7 @@ fn lookup(
     match req.operation {
         Notify(n) => Ok(coordination.fanout.lookup(tx, h.targets, proof, n.target, n) ?=> |_| ()),
         Publish(p) => Ok(coordination.outbox.lookup(tx, h.partner, proof, p) ?=> |_| ()),
-        _ => Error(())
+        coordination.delivery.Participant(..) => Error(())
     }
 }
 

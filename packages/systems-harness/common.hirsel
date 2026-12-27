@@ -37,7 +37,9 @@ fn context(
         ?=> |_| "build/harness/root is missing; run the laws setup"
     match host.mkdir(root, "runs") {
         Ok(_) | Error(Exists) => {},
-        Error(_) => return Error("cannot create runs"),
+        Error(
+            NotFound | Denied | Closed | Other(..) | NoSpace,
+        ) => return Error("cannot create runs"),
     }
     let runs = std.dir.narrow(root, "runs") ?=> |_| "cannot open runs"
     let prefix = "\(scenario)-\(host.wall_ms(clock))-"
@@ -231,7 +233,7 @@ fn await_bound(c: Ctx, mut s: Service, seconds: u64, log: String) -> Result[u16,
     match exec.wait(mut s.child, after_ms(c.clock, 1000)) {
         Error(TimedOut) => Error("\(s.name) did not listen: \(tail(c, log))"),
         Ok(t) => Error("\(s.name) exited \(describe(t)): \(tail(c, log))"),
-        Error(_) => Error("\(s.name) cannot be watched"),
+        Error(Denied | Aborted | Other(..)) => Error("\(s.name) cannot be watched"),
     }
 }
 

@@ -47,7 +47,7 @@ fn transfer(
             let a = result.unwrap(read_account(tx, h, m, req.credit))
             a.pending_debits + a.pending_credits
         },
-        _ => 0u64
+        None | Some(..) => 0u64
     }
     match coreledger.ledger.decide_with_holds(mut book, req, previous, reserved) {
         Cached(take r) => Ok(take r),

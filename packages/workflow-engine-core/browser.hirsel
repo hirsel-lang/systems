@@ -103,7 +103,7 @@ fn project(j: world.Job) -> Job {
             match row.participant.state {
                 Prepared => "Held",
                 Committed => "Active",
-                _ => "Retired"
+                reservation.Rejected | reservation.Voided | reservation.Expired => "Retired"
             }
         }
     } else {
