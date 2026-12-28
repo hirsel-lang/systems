@@ -344,6 +344,7 @@ fn http_config() -> std.http.Config {
         ip_sockets_max: 4u64,
         refuse_max: 1u64,
         refuse_ms: 1000u64,
+        retry_after_s: None,
         inbox_cap: 8u64,
         head_max: 8192u64,
         fields_max: 64u64,

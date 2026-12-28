@@ -18,8 +18,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-e53f1099
-      seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
+      seed: bootstrap-bc88102a
+      seed-sha256: 06ed1dddb9e7277087df3d1a9520a269082dcf9b736a6c70953af0351ce8bd0e
       required: |-
         hirsel.ai/workflow_engine_core@1/laws/duplicate_pairs_preserve_failure_order_across_evidence
         hirsel.ai/workflow_engine_core@1/laws/reordered_jobs_keep_their_evidence_and_first_duplicate
@@ -74,13 +74,12 @@ jobs:
         printf '%s' "$harness" > "$harness/root"
         printf 'exec_v1.Policy(profiles: [("hirsel", Profile(image: "%s", argv0: "hirsel", args: [[Rest]], env: [("PATH", Fixed("/usr/bin:/bin")), ("HOME", Fixed("%s")), ("HIRSEL_MAX_JOBS", Fixed("2")), ("SSL_CERT_FILE", Caller), ("WF_AUTH", Caller)], dirs: [("work", "%s")])), ("find", Profile(image: "%s", argv0: "find", args: [[Rest]], env: [], dirs: [("work", "%s")]))])\n' \
           "$(realpath "$(command -v hirsel)")" "$HOME" "$harness" "$(realpath "$(command -v find)")" "$harness" > "$harness/exec.hdata"
-        hirsel build packages/payment-ledger-place --frozen --package-store "$store" --approve sha256:ebba5be0dfa07e0bf7156ad2137ac0bdff66c2e950479c0e660bc85a9974df8f -o build/harness/bin/payment-ledger
-        hirsel build packages/workflow-engine-place --frozen --package-store "$store" --approve sha256:ce954d385316bbd78c50c939ef5f7923c14c5058d71cca24cefa830719ab1c0e -o build/harness/bin/workflow-place
+        hirsel build packages/payment-ledger-place --frozen --package-store "$store" -o build/harness/bin/payment-ledger
+        hirsel build packages/workflow-engine-place --frozen --package-store "$store" -o build/harness/bin/workflow-place
         revision=$(mktemp -d "$RUNNER_TEMP/revision.XXXXXXXX")
         cp -R hirsel.hdata hirsel.lock packages "$revision/"
         sed -i 's/fail("charge issuer")/fail("revised charge issuer check")/' "$revision/packages/workflow-engine-place/worker.hirsel"
-        # The edited copy starts from its own empty compiler cache.
-        (cd "$revision" && HIRSEL_CACHE_DIR="$RUNNER_TEMP/revision-cache" hirsel build packages/workflow-engine-place --frozen --package-store "$store" --approve sha256:ce954d385316bbd78c50c939ef5f7923c14c5058d71cca24cefa830719ab1c0e -o workflow-revision)
+        (cd "$revision" && hirsel build packages/workflow-engine-place --frozen --package-store "$store" -o workflow-revision)
         mv "$revision/workflow-revision" "$harness/bin/"
       tests: |-
         packages/payment-ledger-core
