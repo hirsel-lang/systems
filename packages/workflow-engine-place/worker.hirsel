@@ -71,7 +71,7 @@ fn resolver(
     (take pool, take r)
 }
 
-type Query: codec + send {
+type Query: codec + readable + send {
     terms: Terms,
     original: Bytes
 }
@@ -81,7 +81,7 @@ type PspGrant: send {
     attempt_key: Bytes
 }
 
-fn psp(r: PspGrant, key: Bytes, terms: Terms, route: String) -> Observation waits {
+fn psp(r: PspGrant, key: Bytes, terms: Terms, route: String) -> Observation {
     let command = result
         .unwrap(effect.place.command(
         address("psp", route),
@@ -118,22 +118,22 @@ fn psp(r: PspGrant, key: Bytes, terms: Terms, route: String) -> Observation wait
     }
 }
 
-fn send_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] waits {
+fn send_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] {
     Ok(psp(r, key, terms, "charge"))
 }
 
-fn lookup_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] waits {
+fn lookup_charge(r: PspGrant, key: Bytes, take terms: Terms) -> Result[Observation, ()] {
     Ok(psp(r, key, terms, "status"))
 }
 
-fn reconcile(r: PspGrant, _key: Bytes, take q: Query) -> Result[Observation, ()] waits {
+fn reconcile(r: PspGrant, _key: Bytes, take q: Query) -> Result[Observation, ()] {
     Ok(psp(r, q.original, q.terms, "status"))
 }
 
 fn body(
     mut ctx: runner.steps.Ctx[PspGrant],
     take request: (Call, bool),
-) -> Result[(), runner.steps.StepError[()]] waits {
+) -> Result[(), runner.steps.StepError[()]] {
     let cmd = view request.0
     let id = runner.steps.next_id(ctx)
     let proof = match cmd.original {
@@ -182,7 +182,7 @@ fn body(
 fn check_unstarted(
     mut ctx: runner.steps.Ctx[PspGrant],
     take t: Terms,
-) -> Result[(), runner.steps.StepError[()]] waits {
+) -> Result[(), runner.steps.StepError[()]] {
     let id = runner.steps.next_id(ctx)
     let wrong = runner.steps.StepId(run: id.run, index: id.index + 1)
     if let Error(
@@ -207,7 +207,7 @@ fn check_unstarted(
 fn verified_resend(
     mut ctx: runner.steps.Ctx[PspGrant],
     take cmd: Call,
-) -> Result[(), runner.steps.StepError[()]] waits {
+) -> Result[(), runner.steps.StepError[()]] {
     let id = runner.steps.next_id(ctx)
     if let Error(
         InDoubt(_),
@@ -234,7 +234,13 @@ fn verified_resend(
     )
 }
 
-fn charge(g: Grant, c: runner.Caller, take cmd: Call) -> Result[(), Capacity] waits {
+fn charge(
+    g: Grant,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
+    c: runner.Caller,
+    take cmd: Call,
+) -> Result[(), Capacity] {
     let Worker(ctx, h, input) = view g else {
         fail("missing attempt grant")
     }
@@ -310,7 +316,7 @@ fn charge(g: Grant, c: runner.Caller, take cmd: Call) -> Result[(), Capacity] wa
             fn(
                 mut steps: runner.steps.Ctx[PspGrant],
                 take terms: Terms,
-            ) -> Result[Observation, runner.steps.StepError[()]] waits {
+            ) -> Result[Observation, runner.steps.StepError[()]] {
                 runner.steps.keyed(mut steps, take terms, code.describe(send_charge))
             },
         ))
@@ -433,9 +439,11 @@ fn fold(mut tx: store.Tx, h: Tables, item: Fold) -> Result[(), ()] {
 
 fn deliver(
     g: Grant,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
     c: runner.Caller,
     take job: coordination.delivery.Job,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     let Worker(ctx, _, i) = view g else {
         fail("missing target grant")
     }
@@ -451,7 +459,7 @@ fn deliver(
 fn deliver_body(
     mut ctx: runner.steps.Ctx[coordination.delivery.Grant],
     take job: coordination.delivery.Job,
-) -> Result[(), runner.steps.StepError[()]] waits {
+) -> Result[(), runner.steps.StepError[()]] {
     coordination.delivery.drive(mut ctx, take job, code.describe(delivered))
 }
 

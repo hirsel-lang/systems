@@ -17,7 +17,7 @@ type Want =
     | PartnerLatest(i64)
     | FreeSlots(i64)
 
-fn open_desk(c: Ctx) -> Result[Desk, String] waits {
+fn open_desk(c: Ctx) -> Result[Desk, String] {
     mkdir(c, "desk")?
     mkdir(c, "receivers")?
     let operator = random_bytes(c.random, 16)
@@ -43,7 +43,7 @@ fn desk_command(d: Desk, flags: List[String]) -> List[Bytes] {
     launcher(image(d.c, d.image), words)
 }
 
-fn start_desk(mut d: Desk, flags: List[String]) -> Result[(), String] waits {
+fn start_desk(mut d: Desk, flags: List[String]) -> Result[(), String] {
     let mut s = spawn(d.c, "desk", desk_command(d, flags), [], "desk", "desk.log")?
     let up = await_bound(d.c, mut s, 30, "desk.log")
     d.process = Some(take s)
@@ -51,14 +51,14 @@ fn start_desk(mut d: Desk, flags: List[String]) -> Result[(), String] waits {
     Ok(())
 }
 
-fn stop_desk(mut d: Desk, crash: bool) -> Result[(), String] waits {
+fn stop_desk(mut d: Desk, crash: bool) -> Result[(), String] {
     match replace(mut d.process, None) {
         Some(take s) => stop(d.c, take s, crash),
         None => Ok(()),
     }
 }
 
-fn close_desk(take d: Desk) -> Result[(), String] waits {
+fn close_desk(take d: Desk) -> Result[(), String] {
     for name in ["drop_charge", "open_partner", "leave_barrier", "open_charge", "open_warehouse"] {
         set(d.fx.hub, name)
     }
@@ -72,7 +72,7 @@ fn close_desk(take d: Desk) -> Result[(), String] waits {
     closed
 }
 
-fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] waits {
+fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] {
     let mut argv: List[
         Bytes,
     ] = [
@@ -114,14 +114,14 @@ fn call(d: Desk, name: String, args: List[String]) -> Result[String, String] wai
     )
 }
 
-fn denied(d: Desk, name: String, args: List[String]) -> Result[(), String] waits {
+fn denied(d: Desk, name: String, args: List[String]) -> Result[(), String] {
     match call(d, name, args) {
         Ok(_) => Error("\(name) unexpectedly authorized"),
         Error(_) => Ok(()),
     }
 }
 
-fn submit_as(d: Desk, id: u64, amount: u64, token: String) -> Result[String, String] waits {
+fn submit_as(d: Desk, id: u64, amount: u64, token: String) -> Result[String, String] {
     call(
         d,
         "submit",
@@ -142,15 +142,15 @@ fn submit_as(d: Desk, id: u64, amount: u64, token: String) -> Result[String, Str
     )
 }
 
-fn submit(d: Desk, id: u64) -> Result[String, String] waits {
+fn submit(d: Desk, id: u64) -> Result[String, String] {
     submit_as(d, id, 2400, "fixture-token")
 }
 
-fn inspect(d: Desk, id: u64) -> Result[String, String] waits {
+fn inspect(d: Desk, id: u64) -> Result[String, String] {
     call(d, "inspect_order", ["--arg", "\(id)"])
 }
 
-fn recover(d: Desk, held: String) -> Result[(), String] waits {
+fn recover(d: Desk, held: String) -> Result[(), String] {
     let generation = num(held, "/job/generation")?
     let _ = call(d, "recover", ["--arg", "[41,\(at(held, "/job/run/value")),\(generation)]"])?
     Ok(())
@@ -202,7 +202,7 @@ fn holds_json(v: std.json.Json, want: Want) -> bool {
     }
 }
 
-fn until_order(d: Desk, id: u64, want: Want, seconds: u64) -> Result[String, String] waits {
+fn until_order(d: Desk, id: u64, want: Want, seconds: u64) -> Result[String, String] {
     let end = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), seconds * 1000)
     let mut last = ""
     while !expired(d.c.clock, end) {
@@ -215,7 +215,7 @@ fn until_order(d: Desk, id: u64, want: Want, seconds: u64) -> Result[String, Str
     Error("barrier timed out: \(last)")
 }
 
-fn until_sink(d: Desk, version: String) -> Result[(), String] waits {
+fn until_sink(d: Desk, version: String) -> Result[(), String] {
     let end = std.clock.deadline_after_ms(host.mono_ns(d.c.clock), 30000)
     while !expired(d.c.clock, end) {
         if sink_versions(d.fx.hub) == [string.from(version)] {
@@ -234,7 +234,7 @@ fn same(a: String, b: String, why: String) -> Result[(), String] {
     check(a == b, "\(why): \(a) != \(b)")
 }
 
-fn crash(mut d: Desk) -> Result[(), String] waits {
+fn crash(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     set(h, "poison")
     set(h, "email_fault")
@@ -300,7 +300,7 @@ fn crash(mut d: Desk) -> Result[(), String] waits {
     same(at(inspect(d, 41)?, "/job/charge"), at(repaired, "/job/charge"), "charge after reopen")
 }
 
-fn stale(mut d: Desk) -> Result[(), String] waits {
+fn stale(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     set(h, "capture_v1")
     unset(h, "open_warehouse")
@@ -333,7 +333,7 @@ fn stale(mut d: Desk) -> Result[(), String] waits {
     until_sink(d, "3")
 }
 
-fn burst(mut d: Desk) -> Result[(), String] waits {
+fn burst(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     unset(h, "open_charge")
     start_desk(mut d, [])?
@@ -375,7 +375,7 @@ fn burst(mut d: Desk) -> Result[(), String] waits {
     check(gauge(h).peak == 3, "loopback concurrency peak \(gauge(h).peak)")
 }
 
-fn drift(mut d: Desk) -> Result[(), String] waits {
+fn drift(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     start_desk(mut d, ["--fixture-stop-after-journal"])?
     let _ = submit(d, 41)?
@@ -402,7 +402,7 @@ fn drift(mut d: Desk) -> Result[(), String] waits {
     check(sent(h, "psp", "") == 1, "PSP sends after replay")
 }
 
-fn reconcile(mut d: Desk) -> Result[(), String] waits {
+fn reconcile(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     for fault in ["lost", "amount", "key", "malformed"] {
         push(h, "faults", fault)
@@ -434,7 +434,7 @@ fn reconcile(mut d: Desk) -> Result[(), String] waits {
     )
 }
 
-fn unsent(mut d: Desk) -> Result[(), String] waits {
+fn unsent(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     set(h, "intercept_charge")
     start_desk(mut d, [])?
@@ -457,7 +457,7 @@ fn unsent(mut d: Desk) -> Result[(), String] waits {
     check(effects(h, "psp") == 0, "PSP effects")
 }
 
-fn resend(mut d: Desk) -> Result[(), String] waits {
+fn resend(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     unset(h, "open_charge")
     start_desk(mut d, ["--fixture-verify-resend"])?
@@ -479,7 +479,7 @@ fn resend(mut d: Desk) -> Result[(), String] waits {
     check(effects(h, "psp") == 1, "PSP effects")
 }
 
-fn coalesce(mut d: Desk) -> Result[(), String] waits {
+fn coalesce(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     unset(h, "open_partner")
     start_desk(mut d, [])?
@@ -501,7 +501,7 @@ fn coalesce(mut d: Desk) -> Result[(), String] waits {
     )
 }
 
-fn ownership(mut d: Desk) -> Result[(), String] waits {
+fn ownership(mut d: Desk) -> Result[(), String] {
     start_desk(mut d, [])?
     let first = submit_as(d, 41, 2400, "decline")?
     let adjusted = replace(mut d.operator, random_bytes(d.c.random, 16))
@@ -523,7 +523,7 @@ fn ownership(mut d: Desk) -> Result[(), String] waits {
     }
 }
 
-fn refuse_stranger(d: Desk) -> Result[(), String] waits {
+fn refuse_stranger(d: Desk) -> Result[(), String] {
     denied(d, "inspect_order", ["--arg", "41"])?
     denied(d, "redrive", ["--arg", "[41,0]"])?
     match submit(d, 42) {
@@ -532,7 +532,7 @@ fn refuse_stranger(d: Desk) -> Result[(), String] waits {
     }
 }
 
-fn drain(mut d: Desk) -> Result[(), String] waits {
+fn drain(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     unset(h, "open_charge")
     start_desk(mut d, [])?
@@ -564,7 +564,7 @@ fn drain(mut d: Desk) -> Result[(), String] waits {
     check(sent(h, "psp", "charge") == 1, "PSP charge sends")
 }
 
-fn revision(mut d: Desk) -> Result[(), String] waits {
+fn revision(mut d: Desk) -> Result[(), String] {
     let h = share(d.fx.hub)
     start_desk(mut d, ["--fixture-stop-after-journal"])?
     let _ = submit(d, 41)?
@@ -607,7 +607,7 @@ fn revision(mut d: Desk) -> Result[(), String] waits {
     check(sent(h, "psp", "") == 1, "PSP sends after install")
 }
 
-fn workflow(c: Ctx, scenario: String) -> Result[(), String] waits {
+fn workflow(c: Ctx, scenario: String) -> Result[(), String] {
     let mut d = open_desk(c)?
     let outcome = match scenario {
         "crash" => crash(mut d),

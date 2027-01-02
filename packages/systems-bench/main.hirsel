@@ -90,7 +90,7 @@ fn run(label: String, count: u64) -> u64 {
     sum
 }
 
-pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), WriteError] waits {
+pub fn main(argv: Args, clock: Clock, out: Stdout) -> Result[(), WriteError] {
     let label = option.unwrap(args.get(argv, 0))
     let count: u64 = result.unwrap(int.parse(option.unwrap(args.get(argv, 1))))
     let from = host.mono_ns(clock)

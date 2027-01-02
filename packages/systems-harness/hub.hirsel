@@ -67,7 +67,7 @@ fn has(flags: List[String], name: String) -> bool {
     false
 }
 
-fn raise(mut s: State, name: String) waits {
+fn raise(mut s: State, name: String) {
     if !has(s.flags, name) {
         list.push(mut s.flags, string.from(name))
     }
@@ -89,7 +89,7 @@ fn table(mut s: State, name: String) -> List[String] {
     }
 }
 
-fn serve(take job: HubJob) waits {
+fn serve(take job: HubJob) {
     let HubJob(rx: take rx, flags: take flags) = take job
     let mut s = State(
         flags: take flags,
@@ -204,20 +204,20 @@ fn serve(take job: HubJob) waits {
     }
 }
 
-fn tell(h: Hub, take cmd: Cmd) waits {
+fn tell(h: Hub, take cmd: Cmd) {
     let _ = channel.send(h.tx, take cmd)
 }
 
-fn set(h: Hub, name: String) waits {
+fn set(h: Hub, name: String) {
     tell(h, Set(string.from(name)))
 }
 
-fn unset(h: Hub, name: String) waits {
+fn unset(h: Hub, name: String) {
     tell(h, Clear(string.from(name)))
 }
 
 // True when name is set within ms.
-fn wait(h: Hub, name: String, ms: u64) -> bool waits {
+fn wait(h: Hub, name: String, ms: u64) -> bool {
     let (take tx, take rx) = channel.new::[bool](1)
     tell(h, Wait(string.from(name), take tx))
     match channel.receive_until(rx, after_ms(h.clock, ms)) {
@@ -226,7 +226,7 @@ fn wait(h: Hub, name: String, ms: u64) -> bool waits {
     }
 }
 
-fn flag(h: Hub, name: String) -> bool waits {
+fn flag(h: Hub, name: String) -> bool {
     let (take tx, take rx) = channel.new::[bool](1)
     tell(h, Flag(string.from(name), take tx))
     match channel.receive(rx) {
@@ -236,7 +236,7 @@ fn flag(h: Hub, name: String) -> bool waits {
 }
 
 // Sets name and reports whether this call was the one that set it.
-fn claim(h: Hub, name: String) -> bool waits {
+fn claim(h: Hub, name: String) -> bool {
     let (take tx, take rx) = channel.new::[bool](1)
     tell(h, Claim(string.from(name), take tx))
     match channel.receive(rx) {
@@ -245,11 +245,11 @@ fn claim(h: Hub, name: String) -> bool waits {
     }
 }
 
-fn push(h: Hub, name: String, row: String) waits {
+fn push(h: Hub, name: String, row: String) {
     tell(h, Push(string.from(name), string.from(row)))
 }
 
-fn unique(h: Hub, name: String, row: String) -> bool waits {
+fn unique(h: Hub, name: String, row: String) -> bool {
     let (take tx, take rx) = channel.new::[bool](1)
     tell(h, Unique(string.from(name), string.from(row), take tx))
     match channel.receive(rx) {
@@ -258,7 +258,7 @@ fn unique(h: Hub, name: String, row: String) -> bool waits {
     }
 }
 
-fn pop(h: Hub, name: String) -> String waits {
+fn pop(h: Hub, name: String) -> String {
     let (take tx, take rx) = channel.new::[String](1)
     tell(h, Pop(string.from(name), take tx))
     match channel.receive(rx) {
@@ -267,7 +267,7 @@ fn pop(h: Hub, name: String) -> String waits {
     }
 }
 
-fn rows(h: Hub, name: String) -> List[String] waits {
+fn rows(h: Hub, name: String) -> List[String] {
     let (take tx, take rx) = channel.new::[List[String]](1)
     tell(h, Rows(string.from(name), take tx))
     match channel.receive(rx) {
@@ -276,7 +276,7 @@ fn rows(h: Hub, name: String) -> List[String] waits {
     }
 }
 
-fn gauge(h: Hub) -> Gauged waits {
+fn gauge(h: Hub) -> Gauged {
     let (take tx, take rx) = channel.new::[Gauged](1)
     tell(h, Gauge(take tx))
     match channel.receive(rx) {
@@ -285,7 +285,7 @@ fn gauge(h: Hub) -> Gauged waits {
     }
 }
 
-fn sink(h: Hub, ident: String, requested: u64, retained: u64) -> String waits {
+fn sink(h: Hub, ident: String, requested: u64, retained: u64) -> String {
     let (take tx, take rx) = channel.new::[String](1)
     tell(h, Sink(string.from(ident), requested, retained, take tx))
     match channel.receive(rx) {

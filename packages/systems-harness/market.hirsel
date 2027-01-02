@@ -41,7 +41,7 @@ fn ledger(c: Ctx) -> Bytes {
     image(c, "payment-ledger")
 }
 
-fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] waits {
+fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] {
     mkdir(c, "checkout")?
     mkdir(c, "reconciliation")?
     for i in 0u64 .. 6 {
@@ -94,7 +94,7 @@ fn provision(c: Ctx) -> Result[(List[String], std.https.Server), String] waits {
     Ok((take buyers, take server))
 }
 
-fn front(take job: FrontJob) waits {
+fn front(take job: FrontJob) {
     let FrontJob(
         listener: take listener,
         server: take server,
@@ -129,7 +129,7 @@ fn front(take job: FrontJob) waits {
 }
 
 // A refused gate closes the connection without a reply, as a lost packet would.
-fn relay(take job: RelayJob) waits {
+fn relay(take job: RelayJob) {
     let RelayJob(
         socket: take socket,
         server: take server,
@@ -183,7 +183,7 @@ fn market_gate(
     path: String,
     shard: u64,
     phase: String,
-) -> bool waits {
+) -> bool {
     push(h, "calls", "\(when) \(path) M\(shard) \(phase)")
     let before = when == "before"
     let receive = path == "/receive"
@@ -215,7 +215,7 @@ fn market_gate(
     true
 }
 
-fn open_market(c: Ctx, scenario: String) -> Result[Market, String] waits {
+fn open_market(c: Ctx, scenario: String) -> Result[Market, String] {
     let (take buyers, take server) = provision(c)?
     let (take hub, take keeper) = start_hub(c.tasks, c.clock, list.new())
     let mut m = Market(
@@ -256,7 +256,7 @@ fn open_market(c: Ctx, scenario: String) -> Result[Market, String] waits {
     Ok(take m)
 }
 
-fn start_checkout(mut m: Market) -> Result[(), String] waits {
+fn start_checkout(mut m: Market) -> Result[(), String] {
     let mut flags: List[String] = list.new()
     for port in m.front_ports {
         list.push(mut flags, "--merchant=\(port)")
@@ -266,7 +266,7 @@ fn start_checkout(mut m: Market) -> Result[(), String] waits {
     Ok(())
 }
 
-fn start_writer(mut m: Market, name: String, flags: List[String]) -> Result[u16, String] waits {
+fn start_writer(mut m: Market, name: String, flags: List[String]) -> Result[u16, String] {
     let mut words: List[String] = [string.from(name)]
     for f in flags {
         list.push(mut words, clone(f))
@@ -278,7 +278,7 @@ fn start_writer(mut m: Market, name: String, flags: List[String]) -> Result[u16,
     Ok(port)
 }
 
-fn stop_writer(mut m: Market, name: String, crash: bool) -> Result[(), String] waits {
+fn stop_writer(mut m: Market, name: String, crash: bool) -> Result[(), String] {
     for i in 0u64 .. list.len(m.services) {
         if m.services[i].name == name {
             let s = list.remove(mut m.services, i)
@@ -288,13 +288,13 @@ fn stop_writer(mut m: Market, name: String, crash: bool) -> Result[(), String] w
     Error("\(name) is not running")
 }
 
-fn clear_cuts(m: Market) waits {
+fn clear_cuts(m: Market) {
     set(m.hub, "release")
     set(m.hub, "allow_credit")
     set(m.hub, "allow_fee")
 }
 
-fn close_market(take m: Market) -> Result[(), String] waits {
+fn close_market(take m: Market) -> Result[(), String] {
     clear_cuts(m)
     let Market(
         c: c,
@@ -321,7 +321,7 @@ fn close_market(take m: Market) -> Result[(), String] waits {
     check(errors == "", errors)
 }
 
-fn buyer(m: Market, args: List[String]) -> Result[String, String] waits {
+fn buyer(m: Market, args: List[String]) -> Result[String, String] {
     let mut words: List[String] = ["buyer", "\(m.checkout)"]
     for a in args {
         list.push(mut words, clone(a))
@@ -333,7 +333,7 @@ fn buyer(m: Market, args: List[String]) -> Result[String, String] waits {
     canon(ran.err)
 }
 
-fn status(m: Market) -> Result[String, String] waits {
+fn status(m: Market) -> Result[String, String] {
     buyer(m, ["status", "41"])
 }
 
@@ -344,7 +344,7 @@ fn merchant(
     data: String,
     token: String,
     expected: u16,
-) -> Result[String, String] waits {
+) -> Result[String, String] {
     let key = "\"\(hex(random_bytes(m.c.random, 16)))\""
     let reply = exchange(
         m.c.net,
@@ -365,19 +365,19 @@ fn merchant(
     canon(reply.body)
 }
 
-fn as_buyer(m: Market, i: u64, target: String, data: String) -> Result[String, String] waits {
+fn as_buyer(m: Market, i: u64, target: String, data: String) -> Result[String, String] {
     merchant(m, i, target, data, m.buyers[i], 200)
 }
 
-fn credential(m: Market, shard: u64) -> Result[String, String] waits {
+fn credential(m: Market, shard: u64) -> Result[String, String] {
     get(m.c, "checkout/token-M\(shard)")
 }
 
-fn balance(m: Market, shard: u64, account: u64) -> Result[String, String] waits {
+fn balance(m: Market, shard: u64, account: u64) -> Result[String, String] {
     as_buyer(m, shard, "/balance", "{\"account\":\(account)}")
 }
 
-fn accounts(m: Market) -> Result[List[String], String] waits {
+fn accounts(m: Market) -> Result[List[String], String] {
     let mut rows: List[String] = list.new()
     for i in 0u64 .. 6 {
         for a in 0u64 .. 3 {
@@ -405,7 +405,7 @@ fn wire(terms: String, phase: String) -> String {
 }
 
 // The participant's proof for terms in phase, or "" when it has none.
-fn proof(m: Market, terms: String, phase: String) -> Result[String, String] waits {
+fn proof(m: Market, terms: String, phase: String) -> Result[String, String] {
     let shard = participant(terms)
     let found = merchant(m, shard, "/lookup", wire(terms, phase), credential(m, shard)?, 200)?
     if found == "\"NoProof\"" {
@@ -414,7 +414,7 @@ fn proof(m: Market, terms: String, phase: String) -> Result[String, String] wait
     Ok(at(found, "/Phase"))
 }
 
-fn observed(m: Market, plan: String, expected: i64) -> Result[List[i64], String] waits {
+fn observed(m: Market, plan: String, expected: i64) -> Result[List[i64], String] {
     let wallets = accounts(m)?
     let mut spendable = 0i64
     let mut flight = 0i64
@@ -463,7 +463,7 @@ fn cut_rows(snapshot: String, shard: u64) -> Result[String, String] {
     }
 }
 
-fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), String] waits {
+fn journal_cut(m: Market, plan: String, committed: List[u64]) -> Result[(), String] {
     for shard in 0u64 .. 6 {
         let reply = exchange(
             m.c.net,
@@ -500,7 +500,7 @@ fn poll_pending(
     account: u64,
     key: String,
     amount: i64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), 10000)
     let mut last = ""
     while !expired(m.c.clock, end) {
@@ -513,7 +513,7 @@ fn poll_pending(
     Error("missing durable cut: M\(shard) account \(account) \(key) \(last)")
 }
 
-fn poll_decision(m: Market, decision: String, ms: u64) -> Result[(), String] waits {
+fn poll_decision(m: Market, decision: String, ms: u64) -> Result[(), String] {
     let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), ms)
     let mut last = ""
     while !expired(m.c.clock, end) {
@@ -526,7 +526,7 @@ fn poll_decision(m: Market, decision: String, ms: u64) -> Result[(), String] wai
     Error("missing decision \(decision): \(last)")
 }
 
-fn poll_terminal(m: Market) -> Result[String, String] waits {
+fn poll_terminal(m: Market) -> Result[String, String] {
     let end = std.clock.deadline_after_ms(host.mono_ns(m.c.clock), 10000)
     let mut last = ""
     while !expired(m.c.clock, end) {
@@ -546,7 +546,7 @@ fn poll_terminal(m: Market) -> Result[String, String] waits {
     Error("legs never reached terminal receipts: \(last)")
 }
 
-fn calls(m: Market) -> String waits {
+fn calls(m: Market) -> String {
     let mut out = ""
     for row in rows(m.hub, "calls") {
         string.push(mut out, "\(row); ")
@@ -554,7 +554,7 @@ fn calls(m: Market) -> String waits {
     take out
 }
 
-fn settle_cuts(mut m: Market, plan: String) -> Result[(), String] waits {
+fn settle_cuts(mut m: Market, plan: String) -> Result[(), String] {
     check(at(status(m)?, "/decision") == "\"CommitDecided\"", "settle did not decide commit")?
     check(observed(m, plan, 1000)? == [9000, 5000, 0], "prepared balances")?
     for (
@@ -597,7 +597,7 @@ fn settle_cuts(mut m: Market, plan: String) -> Result[(), String] waits {
     Ok(())
 }
 
-fn market_body(mut m: Market) -> Result[(), String] waits {
+fn market_body(mut m: Market) -> Result[(), String] {
     let c = clone(m.c)
     let scenario = clone(m.scenario)
     let gross: u64 = if scenario == "refusal" {
@@ -722,7 +722,7 @@ fn market_body(mut m: Market) -> Result[(), String] waits {
     Ok(())
 }
 
-fn marketplace(c: Ctx, scenario: String) -> Result[(), String] waits {
+fn marketplace(c: Ctx, scenario: String) -> Result[(), String] {
     let mut m = open_market(c, scenario)?
     let env = clone(m.env)
     let outcome = market_body(mut m)

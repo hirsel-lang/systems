@@ -97,7 +97,7 @@ fn entries() -> runner.triggers.Entries {
 }
 
 fn operator(c: runner.Caller) -> bool {
-    c.issuer == 2 && c.subject == b"fulfillment"
+    c.issuer == 3 && c.subject == b"fulfillment"
 }
 
 fn internal(c: runner.Caller) -> bool {

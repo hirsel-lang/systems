@@ -200,13 +200,13 @@ fn caller(
         return Error(Rejected)
     }
     Ok(Named(runner.BoundCaller(
-        caller: store.Caller(issuer: 2, subject: b"fulfillment"),
+        caller: store.Caller(issuer: 3, subject: b"fulfillment"),
         expires_at_ms: None,
         origin: None,
     )))
 }
 
-fn read(dir: Dir, name: String, max: u64) -> Result[Bytes, Exit] waits {
+fn read(dir: Dir, name: String, max: u64) -> Result[Bytes, Exit] {
     let problem = Exit(status: 2u8)
     let mut f = host.open(dir, name, Read) ?=> |_| problem
     let mut data: Bytes = list.with_capacity(max + 1)
@@ -221,48 +221,6 @@ fn read(dir: Dir, name: String, max: u64) -> Result[Bytes, Exit] waits {
     Ok(take data)
 }
 
-type PhaseReport: send {
-    watch: Receiver[Receiver[runner.Phase]],
-    status: Latest[runner.Status],
-    errors: Stderr
-}
-
-// The bound address goes to stderr as one line, `listening 127.0.0.1:PORT`, once peers can connect.
-fn report_address(take job: PhaseReport) waits {
-    let PhaseReport(watch: take watch, status, errors) = take job
-    let Ok(take phases) = channel.receive(watch) else {
-        return
-    }
-    while let Ok(phase) = channel.receive(phases) {
-        if let Starting(Listening) = phase {
-            if let Some(at) = latest.read(status).addr {
-                let _ = stderr.write(errors, "listening 127.0.0.1:\(at.port)\n")
-            }
-        }
-    }
-}
-
-pub fn operate_reported[G: send, H: shareable + inert + send, S: send, A: send](
-    take cfg: runner.PlaceConfig[G, H, S, A],
-    take stop: Receiver[()],
-    errors: Stderr,
-) -> Result[runner.Ended, runner.MainError] waits {
-    let status = result.unwrap(runner.status_root())
-    let (
-        handoff,
-        watch,
-    ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1)
-    let reporter = task.spawn(
-        cfg.tasks,
-        bytes 65536,
-        PhaseReport(watch: take watch, status: latest.handle(status), errors),
-        report_address,
-    )
-    let ended = runner.operate_report(take cfg, take stop, status, Some(take handoff), errors)
-    let _ = task.join(take reporter)
-    Ok((take ended) ?=> Start)
-}
-
 pub fn main(
     directory: Dir,
     net: Net,
@@ -273,18 +231,18 @@ pub fn main(
     process: Process,
     errors: Stderr,
     trace_sink: Telemetry,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     runner.launch_server(
         argv,
         clock,
         code.describe(register),
         code.describe(schema),
-        scoped fn() -> Result[(), Exit] waits {
+        scoped fn() -> Result[(), Exit] {
             runner.serve_main(
                 process,
                 errors,
                 tasks,
-                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] {
                     if let Some(name) = args.get(argv, 0) {
                         if let Some(local) = std.string.strip_prefix(name, "--fixture-receiver=") {
                             match local {
@@ -399,7 +357,7 @@ pub fn main(
                         http: (None : Option[runner.PlaceHttp[Grant, Tables, ()]]),
                         members: None,
                     )
-                    operate_reported(take cfg, take stop, errors)
+                    place_common.report.operate_reported(take cfg, take stop, errors)
                 },
             )
         },

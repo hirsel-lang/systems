@@ -72,7 +72,7 @@ fn frozen_obligations(mut tx: store.Tx, h: Tables, j: Inspection) -> Result[(), 
 
 fn local_cut(mut tx: store.Tx, args: (Tables, u64)) -> Result[(), ()] {
     let h = view args.0
-    let who = store.Caller(issuer: 2, subject: b"fulfillment")
+    let who = store.Caller(issuer: 3, subject: b"fulfillment")
     let head = store.Caller(issuer: 0, subject: b"workflow")
     let terms = workflow_engine_core.fulfillment.terms(41)
     if args.1 == 0 {
@@ -187,7 +187,7 @@ fn reopen_admission_prepare_confirm_and_fold(
     c: Clock,
     r: Random,
     tasks: Tasks,
-) -> Result[(), store.Error] waits {
+) -> Result[(), store.Error] {
     let mut name = string.with_capacity(64)
     string.push(mut name, "workflow-cuts-")
     let dir = result.unwrap(host.mkdtemp(parent, mut name))

@@ -189,7 +189,7 @@ fn submit(mut w: World, shard: u32, req: ledger.Request) {
     }
     let route = option.unwrap(fleet_kernel.advisory.route(w.fleet.routes, i))
     let host: u32 = int.narrow(route.owner_node)
-    let epoch = route.generation
+    let epoch = route.generation.n
     write(mut w, shard, host, epoch, req)
 }
 

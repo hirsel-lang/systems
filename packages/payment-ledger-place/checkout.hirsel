@@ -112,15 +112,17 @@ fn fold(mut tx: store.Tx, h: CheckoutTables, ack: coordination.delivery.Ack) -> 
 fn work_body(
     mut ctx: runner.steps.Ctx[coordination.delivery.Grant],
     take job: coordination.delivery.Job,
-) -> Result[(), runner.steps.StepError[()]] waits {
+) -> Result[(), runner.steps.StepError[()]] {
     coordination.delivery.drive(mut ctx, take job, code.describe(fold))
 }
 
 fn deliver(
     g: CheckoutGrant,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
     _caller: runner.Caller,
     take job: coordination.delivery.Job,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     let Delivery(ctx, routes) = view g else {
         return Error(Capacity(requested: 1, available: 0))
     }
@@ -179,7 +181,7 @@ fn admit(
     caller: runner.Caller,
     take req: SplitRequest,
 ) -> Result[reservation.order.Plan, ()] {
-    if caller.issuer != 2 {
+    if caller.issuer != 3 {
         return Error(())
     }
     let plan = coreledger.split.plan(
@@ -265,7 +267,7 @@ fn checkout_register(
     runner.transact_recovered(mut reg, code.describe(order_status), 524288, runner.DEFAULT_STEPS)
 }
 
-fn print_reply[A: codec](out: Stderr, value: A) -> Result[(), Exit] waits {
+fn print_reply[A: codec + readable](out: Stderr, value: A) -> Result[(), Exit] {
     let invalid = Exit(status: 1u8)
     let format: std.json.Format[A] = std.json.typed() ?=> |_| invalid
     let mut line = string.new()
@@ -288,7 +290,7 @@ fn buyer_command(
     tasks: Tasks,
     argv: Args,
     out: Stderr,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let invalid = Exit(status: 2u8)
     let operation = option.unwrap(args.get(argv, 2))
     let port: u16 = int.parse(argument(argv, 1)) ?=> |_| invalid

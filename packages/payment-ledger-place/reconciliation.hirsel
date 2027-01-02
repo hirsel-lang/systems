@@ -23,7 +23,7 @@ fn reconciliation(
     sources: List[MerchantSource],
     owner: store.FollowerOwner,
     clock: Clock,
-) -> Result[List[coordination.rollup.Source[reservation.Row]], store.Error] waits {
+) -> Result[List[coordination.rollup.Source[reservation.Row]], store.Error] {
     let mut d = store.declare(db, mode)?
     let images: coordination.rollup.Tables[
         reservation.Row,
@@ -73,7 +73,7 @@ type MerchantCut {
     postings: u64
 }
 
-fn merchant_cut(db: store.Db, h: Tables) -> Result[MerchantCut, store.Error] waits {
+fn merchant_cut(db: store.Db, h: Tables) -> Result[MerchantCut, store.Error] {
     let cut = store.snapshot(db)
     let reader = store.reader(db)?
     let book = option.unwrap(store.cell_get(reader, cut, h.book)?)
@@ -127,7 +127,7 @@ fn audit_merchants(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[u64, store.Error] waits {
+) -> Result[u64, store.Error] {
     let mut sources: List[MerchantSource] = list.new()
     let mut cuts: List[MerchantCut] = list.new()
     let mut plans: List[store.FollowerPlan] = list.new()

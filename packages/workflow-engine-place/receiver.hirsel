@@ -166,7 +166,7 @@ fn lookup(
     }
 }
 
-type Query: codec + send {
+type Query: codec + buildable + send {
     terms: workflow_engine_core.fulfillment.Terms,
     original: Bytes
 }
@@ -277,7 +277,7 @@ fn psp_entry(name: String, path: String, take entry: Bytes) -> runner.HttpBindin
 }
 
 fn rule(
-    f: StaticFn[fn(Auth, runner.ClaimRequest) -> Result[runner.Claimed, ()] waits],
+    f: StaticFn[fn(Auth, runner.ClaimRequest) -> Result[runner.Claimed, ()]],
 ) -> runner.KeyedRule[Auth] {
     let mut headers: List[String] = list.new()
     list.push(mut headers, "authorization")
@@ -381,7 +381,7 @@ pub fn launch(
     bearer: Bytes,
     local: Bytes,
     errors: Stderr,
-) -> Result[runner.Ended, runner.MainError] waits {
+) -> Result[runner.Ended, runner.MainError] {
     let grants: runner.Grants[
         Auth,
         Tables,
@@ -457,5 +457,5 @@ pub fn launch(
         http: Some(take app),
         members: None,
     )
-    main.operate_reported(take conf, take stop, errors)
+    place_common.report.operate_reported(take conf, take stop, errors)
 }

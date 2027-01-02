@@ -65,7 +65,7 @@ fn fixture_ca(c: Ctx) -> Result[std.https.RunCa, String] {
     )
 }
 
-fn certificates(c: Ctx) -> Result[std.https.Server, String] waits {
+fn certificates(c: Ctx) -> Result[std.https.Server, String] {
     let mut ca = fixture_ca(c)?
     let mut pem: Bytes = list.new()
     std.https.push_roots(mut pem, ca)
@@ -83,7 +83,7 @@ fn certificates(c: Ctx) -> Result[std.https.Server, String] waits {
     Ok(take server)
 }
 
-fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
+fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] {
     let server = certificates(c)?
     let (
         take hub,
@@ -143,7 +143,7 @@ fn open_fixture(c: Ctx, bearer: String) -> Result[Fixture, String] waits {
     Ok(take f)
 }
 
-fn close_fixture(c: Ctx, take f: Fixture) -> Result[(), String] waits {
+fn close_fixture(c: Ctx, take f: Fixture) -> Result[(), String] {
     for name in [
         "drop_charge",
         "open_partner",
@@ -176,7 +176,7 @@ fn close_fixture(c: Ctx, take f: Fixture) -> Result[(), String] waits {
     check(errors == "", errors)
 }
 
-fn fixture_front(take job: FixtureFront) waits {
+fn fixture_front(take job: FixtureFront) {
     let FixtureFront(
         listener: take listener,
         server: take server,
@@ -214,7 +214,7 @@ fn fixture_front(take job: FixtureFront) waits {
     }
 }
 
-fn serve_receipt(take job: Receipt) waits {
+fn serve_receipt(take job: Receipt) {
     let Receipt(
         socket: take socket,
         server: take server,
@@ -258,12 +258,12 @@ fn answer(code: u16, body: String) -> Answer {
 }
 
 // A failed fixture invariant drops the connection and is reported by the scenario.
-fn violated(h: Hub, why: String) -> Answer waits {
+fn violated(h: Hub, why: String) -> Answer {
     push(h, "violations", why)
     answer(0, "")
 }
 
-fn forward(st: Station, name: String, op: String, key: String, raw: String) -> Answer waits {
+fn forward(st: Station, name: String, op: String, key: String, raw: String) -> Answer {
     for b in st.backends {
         if b.name == name {
             let headers = json_headers(b.token, key)
@@ -290,7 +290,7 @@ fn forward(st: Station, name: String, op: String, key: String, raw: String) -> A
     violated(st.hub, "no backend \(name)")
 }
 
-fn receive(st: Station, name: String, op: String, key: String, raw: String) -> Answer waits {
+fn receive(st: Station, name: String, op: String, key: String, raw: String) -> Answer {
     let h = share(st.hub)
     let Ok(body) = canon(raw) else {
         return violated(h, "\(name) \(op): body is not JSON")
@@ -396,7 +396,7 @@ fn receive(st: Station, name: String, op: String, key: String, raw: String) -> A
     Answer(code: 200, body: take receipt)
 }
 
-fn publish(st: Station, item: String, op: String, key: String, raw: String) -> Answer waits {
+fn publish(st: Station, item: String, op: String, key: String, raw: String) -> Answer {
     let reply = forward(st, "partner", op, key, raw)
     if reply.code != 200 || op == "lookup" {
         return reply
@@ -413,7 +413,7 @@ fn publish(st: Station, item: String, op: String, key: String, raw: String) -> A
     reply
 }
 
-fn calls_of(h: Hub, name: String, op: String) -> List[String] waits {
+fn calls_of(h: Hub, name: String, op: String) -> List[String] {
     let mut out: List[String] = list.new()
     for row in rows(h, "calls/\(name)") {
         if op == "" || column(row, 0) == op {
@@ -423,7 +423,7 @@ fn calls_of(h: Hub, name: String, op: String) -> List[String] waits {
     take out
 }
 
-fn ops_of(h: Hub, name: String) -> List[String] waits {
+fn ops_of(h: Hub, name: String) -> List[String] {
     let mut out: List[String] = list.new()
     for row in rows(h, "calls/\(name)") {
         list.push(mut out, column(row, 0))
@@ -431,7 +431,7 @@ fn ops_of(h: Hub, name: String) -> List[String] waits {
     take out
 }
 
-fn sent(h: Hub, name: String, op: String) -> u64 waits {
+fn sent(h: Hub, name: String, op: String) -> u64 {
     list.len(calls_of(h, name, op))
 }
 
@@ -447,11 +447,11 @@ fn distinct(calls: List[String], index: u64) -> u64 {
     list.len(seen)
 }
 
-fn effects(h: Hub, name: String) -> u64 waits {
+fn effects(h: Hub, name: String) -> u64 {
     list.len(rows(h, "effects/\(name)"))
 }
 
-fn sink_versions(h: Hub) -> List[String] waits {
+fn sink_versions(h: Hub) -> List[String] {
     let mut out: List[String] = list.new()
     for row in rows(h, "sink") {
         list.push(mut out, column(row, 1))
@@ -459,7 +459,7 @@ fn sink_versions(h: Hub) -> List[String] waits {
     take out
 }
 
-fn violations(h: Hub) -> Result[(), String] waits {
+fn violations(h: Hub) -> Result[(), String] {
     let found = rows(h, "violations")
     if list.len(found) == 0 {
         return Ok(())

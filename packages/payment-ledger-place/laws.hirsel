@@ -7,7 +7,7 @@ type ServerJob: send {
     handoff: Sender[Receiver[runner.Phase]]
 }
 
-fn serve_job(take job: ServerJob) -> Result[runner.Ended, runner.StartError] waits {
+fn serve_job(take job: ServerJob) -> Result[runner.Ended, runner.StartError] {
     let ServerJob(
         config: take p,
         stop: take stop,
@@ -30,7 +30,7 @@ fn start_place(
     tasks: Tasks,
     net: Net,
     trace_sink: Telemetry,
-) -> Serving waits {
+) -> Serving {
     let mut cfg = config(dir, net, clock, random, tasks, trace_sink, Reopen)
     cfg.session.n_pool = 4194304
     cfg.sizes.resident_limit = Some(1048576)
@@ -68,7 +68,7 @@ fn start_place(
     }
 }
 
-fn stop_place(take server: Serving) waits {
+fn stop_place(take server: Serving) {
     let Serving(running: take running, stop: take stop, ..) = take server
     result.unwrap(channel.send(stop, ()))
     let _ = result.unwrap(result.unwrap(task.join(take running)))
@@ -80,7 +80,7 @@ fn connect(
     random: Random,
     tasks: Tasks,
     net: Net,
-) -> runner.client.Client waits {
+) -> runner.client.Client {
     let keys = result.unwrap(runner.client.entry_keys(code.describe(register)))
     let mut token: Bytes = list.with_capacity(16u64)
     host.random(random, mut token)
@@ -102,7 +102,7 @@ fn connect(
     ))
 }
 
-fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Receipt, u64) waits {
+fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Receipt, u64) {
     let req = coreledger.ledger.Request(request_id: id, debit: 0, credit: 2, amount: amount)
     let reply = result
         .unwrap(runner.client.call(
@@ -118,7 +118,7 @@ fn call_transfer(mut client: runner.client.Client, id: u64, amount: i64) -> (Rec
     (take receipt, version)
 }
 
-fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscription[Book] waits {
+fn subscribe_statement(mut client: runner.client.Client) -> runner.client.Subscription[Book] {
     let slots = result.unwrap(statement_slots())
     result
         .unwrap(runner.client.subscribe(
@@ -133,7 +133,7 @@ fn seen_at(
     mut client: runner.client.Client,
     sub: runner.client.Subscription[Book],
     version: u64,
-) -> runner.client.Seen[Book] waits {
+) -> runner.client.Seen[Book] {
     let mut after = 0u64
     loop {
         if let Some(seen) = result.unwrap(runner.client.current(client, sub, version)) {
@@ -148,7 +148,7 @@ fn expect_statement(
     sub: runner.client.Subscription[Book],
     version: u64,
     receipt: Receipt,
-) waits {
+) {
     let seen = seen_at(mut client, sub, version)
     if list.len(seen.rows) != 1 {
         fail("subscription did not deliver exactly one journal posting")
@@ -172,7 +172,7 @@ fn live_statement_and_reopened_retry(
     tasks: Tasks,
     net: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let first = start_place(dir, clock, random, tasks, net, trace_sink)
@@ -245,7 +245,7 @@ fn six_merchant_follower_cuts(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut name = string.with_capacity(48)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     result.unwrap(std.dir.create_dir(dir, "reconciliation"))

@@ -14,7 +14,7 @@ fn ledger_subject(supplied: Bytes) -> Result[runner.BoundCaller, runner.BindRefu
         list.push(mut subject, digest[i])
     }
     Ok(runner.BoundCaller(
-        caller: store.Caller(issuer: 2u8, subject: take subject),
+        caller: store.Caller(issuer: 3u8, subject: take subject),
         expires_at_ms: None,
         origin: None,
     ))
@@ -90,48 +90,6 @@ fn config(
     )
 }
 
-type PhaseReport: send {
-    watch: Receiver[Receiver[runner.Phase]],
-    status: Latest[runner.Status],
-    errors: Stderr
-}
-
-// The bound address goes to stderr as one line, `listening 127.0.0.1:PORT`, once peers can connect.
-fn report_address(take job: PhaseReport) waits {
-    let PhaseReport(watch: take watch, status, errors) = take job
-    let Ok(take phases) = channel.receive(watch) else {
-        return
-    }
-    while let Ok(phase) = channel.receive(phases) {
-        if let Starting(Listening) = phase {
-            if let Some(at) = latest.read(status).addr {
-                let _ = stderr.write(errors, "listening 127.0.0.1:\(at.port)\n")
-            }
-        }
-    }
-}
-
-fn operate_reported[G: send, H: shareable + inert + send, S: send, A: send](
-    take cfg: runner.PlaceConfig[G, H, S, A],
-    take stop: Receiver[()],
-    errors: Stderr,
-) -> Result[runner.Ended, runner.MainError] waits {
-    let status = result.unwrap(runner.status_root())
-    let (
-        handoff,
-        watch,
-    ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1)
-    let reporter = task.spawn(
-        cfg.tasks,
-        bytes 65536,
-        PhaseReport(watch: take watch, status: latest.handle(status), errors),
-        report_address,
-    )
-    let ended = runner.operate_report(take cfg, take stop, status, Some(take handoff), errors)
-    let _ = task.join(take reporter)
-    Ok((take ended) ?=> Start)
-}
-
 pub fn main(
     directory: Dir,
     net: Net,
@@ -142,7 +100,7 @@ pub fn main(
     argv: Args,
     process: Process,
     errors: Stderr,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     if args.len(argv) > 0 {
         let role = option.unwrap(args.get(argv, 0))
         if role == "audit" {
@@ -187,12 +145,12 @@ pub fn main(
         clock,
         code.describe(register),
         code.describe(schema),
-        scoped fn() -> Result[(), Exit] waits {
+        scoped fn() -> Result[(), Exit] {
             runner.serve_main(
                 process,
                 errors,
                 tasks,
-                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] {
                     let selection = runner.launch_selection(argv) ?=> Usage
                     let place = config(
                         directory,
@@ -203,7 +161,7 @@ pub fn main(
                         telemetry,
                         take selection,
                     )
-                    operate_reported(take place, take stop, errors)
+                    place_common.report.operate_reported(take place, take stop, errors)
                 },
             )
         },
@@ -269,7 +227,7 @@ fn schema_m5(mut d: store.Declare) -> Result[Tables, store.Error] {
     participant_schema(mut d, 5)
 }
 
-fn member_schema(i: u32) -> StaticFn[fn(mut store.Declare) -> Result[Tables, store.Error]] {
+fn member_schema(i: u32) -> StaticFn[fn(mut store.Declare) -> Result[Tables, store.Error] nowait] {
     match i {
         0 => code.describe(schema_m0),
         1 => code.describe(schema_m1),
@@ -285,14 +243,14 @@ fn mint_merchant(
     _tables: Tables,
     _input: (),
 ) -> Result[MerchantGrant, Capacity] {
-    Ok(MerchantGrant(jwt: jwtbind.share_public(seed.jwt), identity: clone(seed.identity)))
+    Ok(MerchantGrant(jwt: runner.jwtbind.share_public(seed.jwt), identity: clone(seed.identity)))
 }
 
 fn jwt_caller(
     g: MerchantGrant,
     supplied: Bytes,
 ) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
-    jwtbind.bind_public(g.jwt, supplied)
+    runner.jwtbind.bind_public(g.jwt, supplied)
 }
 
 fn run_merchant(
@@ -306,13 +264,13 @@ fn run_merchant(
     process: Process,
     errors: Stderr,
     i: u32,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let identity = coreledger.split.participant(i)
     let audience = result.unwrap(string.from_utf8(clone(identity)))
     let mut keys = string.new()
     std.file.read_string_bounded(dir, mut keys, "public.jwks", 16384) ?=> |_| Exit(status: 2)
-    let authority = jwtbind.static_verifier(
-        jwtbind.issuer_defaults("payment-ledger", take audience, 9, std.jwt.allow(EdDsa)),
+    let authority = runner.jwtbind.static_verifier(
+        runner.jwtbind.issuer_defaults("payment-ledger", take audience, 9, std.jwt.allow(EdDsa)),
         keys,
         clock,
     )
@@ -323,12 +281,12 @@ fn run_merchant(
         clock,
         code.describe(merchant_register),
         schema_fn,
-        scoped fn() -> Result[(), Exit] waits {
+        scoped fn() -> Result[(), Exit] {
             runner.serve_main(
                 process,
                 errors,
                 tasks,
-                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] {
                     let grants: runner.Grants[
                         MerchantGrant,
                         Tables,
@@ -338,7 +296,7 @@ fn run_merchant(
                         call: None,
                         claim: Some(runner.Mint(
                             seed: MerchantGrant(
-                                jwt: jwtbind.public_grant(authority),
+                                jwt: runner.jwtbind.public_grant(authority),
                                 identity: clone(identity),
                             ),
                             mint: mint_merchant,
@@ -347,7 +305,7 @@ fn run_merchant(
                         )),
                         bind: Some(runner.Mint(
                             seed: MerchantGrant(
-                                jwt: jwtbind.public_grant(authority),
+                                jwt: runner.jwtbind.public_grant(authority),
                                 identity: clone(identity),
                             ),
                             mint: mint_merchant,
@@ -417,7 +375,7 @@ fn run_merchant(
                         http: Some(take app),
                         members: None,
                     )
-                    operate_reported(take cfg, take stop, errors)
+                    place_common.report.operate_reported(take cfg, take stop, errors)
                 },
             )
         },
@@ -475,7 +433,7 @@ fn run_checkout(
     argv: Args,
     process: Process,
     errors: Stderr,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut tokens: List[Secret[Bytes]] = list.new()
     for i in 0u64 .. 6u64 {
         let mut file = string.from("token-M")
@@ -504,12 +462,12 @@ fn run_checkout(
         clock,
         code.describe(checkout_register),
         code.describe(checkout_schema),
-        scoped fn() -> Result[(), Exit] waits {
+        scoped fn() -> Result[(), Exit] {
             runner.serve_main(
                 process,
                 errors,
                 tasks,
-                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
+                scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] {
                     let grants = runner.Grants(
                         attempt: Some(runner.Mint(
                             seed: grant_routes(routes),
@@ -554,7 +512,7 @@ fn run_checkout(
                         http: (None : Option[runner.PlaceHttp[CheckoutGrant, CheckoutTables, ()]]),
                         members: None,
                     )
-                    operate_reported(take cfg, take stop, errors)
+                    place_common.report.operate_reported(take cfg, take stop, errors)
                 },
             )
         },

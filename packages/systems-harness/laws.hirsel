@@ -7,7 +7,7 @@ fn market_settle(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, marketplace(context(root, x, net, clock, random, tasks, "settle")?, "settle"))
 }
 
@@ -20,7 +20,7 @@ fn market_refusal(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, marketplace(context(root, x, net, clock, random, tasks, "refusal")?, "refusal"))
 }
 
@@ -33,7 +33,7 @@ fn market_deadline(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, marketplace(context(root, x, net, clock, random, tasks, "deadline")?, "deadline"))
 }
 
@@ -46,7 +46,7 @@ fn workflow_crash(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "crash")?, "crash"))
 }
 
@@ -59,7 +59,7 @@ fn workflow_stale(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "stale")?, "stale"))
 }
 
@@ -72,7 +72,7 @@ fn workflow_burst(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "burst")?, "burst"))
 }
 
@@ -85,7 +85,7 @@ fn workflow_drift(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "drift")?, "drift"))
 }
 
@@ -98,7 +98,7 @@ fn workflow_reconcile(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "reconcile")?, "reconcile"))
 }
 
@@ -111,7 +111,7 @@ fn workflow_coalesce(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "coalesce")?, "coalesce"))
 }
 
@@ -124,7 +124,7 @@ fn workflow_ownership(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "ownership")?, "ownership"))
 }
 
@@ -137,7 +137,7 @@ fn workflow_drain(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "drain")?, "drain"))
 }
 
@@ -150,7 +150,7 @@ fn workflow_unsent(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "unsent")?, "unsent"))
 }
 
@@ -163,7 +163,7 @@ fn workflow_resend(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "resend")?, "resend"))
 }
 
@@ -176,7 +176,7 @@ fn workflow_revision(
     random: Random,
     tasks: Tasks,
     out: Stderr,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     report(out, workflow(context(root, x, net, clock, random, tasks, "revision")?, "revision"))
 }
 
@@ -196,6 +196,14 @@ fn canonical_members_and_replacements() {
         assert(at(sorted, "/k\(k)") == "\(k + (127 - k) / 31 * 31)")
     }
     assert(canon(sorted) == Ok(clone(sorted)))
+    let escaped = "{\"a/b\":1,\"m~n\":2,\"a\":{\"b\":3}}"
+    assert(replace_at(escaped, "/a~1b", "10") == "{\"a\":{\"b\":3},\"a/b\":10,\"m~n\":2}")
+    assert(replace_at(escaped, "/m~0n", "20") == "{\"a\":{\"b\":3},\"a/b\":1,\"m~n\":20}")
+    // 64-bit integers beyond 2^53 - 1 must retain exact digits rather than rounding via f64.
+    let wide = "{\"store_lo\":9139231869493048789,\"store_hi\":14957891919542077123}"
+    assert(
+        canon(wide) == Ok("{\"store_hi\":14957891919542077123,\"store_lo\":9139231869493048789}"),
+    )
 }
 
 @test

@@ -28,7 +28,7 @@ fn utf8(b: Bytes, from: u64, to: u64) -> Result[String, String] {
     Ok(string.from_utf8(clone(list.slice(b, from, to))) ?=> |_| "request is not UTF-8")
 }
 
-fn read_request(mut reader: ReadHalf, until: Until) -> Result[Request, String] waits {
+fn read_request(mut reader: ReadHalf, until: Until) -> Result[Request, String] {
     let mut input: Bytes = list.with_capacity(std.http1.HEAD_MAX)
     let mut head = std.http1.head()
     let mut cursor = std.http1.cursor()
@@ -87,12 +87,7 @@ fn reason(status: u16) -> String {
     }
 }
 
-fn respond(
-    mut writer: WriteHalf,
-    status: u16,
-    body: String,
-    until: Until,
-) -> Result[(), String] waits {
+fn respond(mut writer: WriteHalf, status: u16, body: String, until: Until) -> Result[(), String] {
     let head = "HTTP/1.1 \(status) \(reason(status))\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(string.byte_len(body))\r\n\r\n"
     std.net.send_all(mut writer, string.as_bytes(head), string.as_bytes(body), until)
         ?=> |_| "reply not sent"
@@ -122,7 +117,7 @@ fn exchange(
     headers: List[Header],
     body: Bytes,
     ms: u64,
-) -> Result[Reply, String] waits {
+) -> Result[Reply, String] {
     let until = after_ms(clock, ms)
     let socket = host.connect(n, std.net.localhost(port), until) ?=> |_| "cannot connect to \(port)"
     let (take r, take w) = net.split(take socket)

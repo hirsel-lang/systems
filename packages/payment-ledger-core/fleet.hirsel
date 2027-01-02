@@ -56,7 +56,13 @@ pub fn genesis(place: u64, owner: u32) -> fleet_kernel.move_kernel.State {
         ),
         origin: None,
     )
-    fleet_kernel.move_kernel.init_state(place, 1, int.widen(owner), 1, head)
+    fleet_kernel.move_kernel.init_state(
+        place,
+        fleet_resources.numbers.ControllerEpoch(n: 1),
+        int.widen(owner),
+        1,
+        head,
+    )
 }
 
 pub fn advertise(mut f: Membership, state: fleet_kernel.move_kernel.State) {
@@ -64,7 +70,7 @@ pub fn advertise(mut f: Membership, state: fleet_kernel.move_kernel.State) {
         mut f.routes,
         fleet_kernel.advisory.RouteEntry(
             range_id: state.place_id,
-            generation: state.known_head.pair.epoch,
+            generation: fleet_kernel.advisory.RangeGeneration(n: state.known_head.pair.epoch),
             owner_node: state.incumbent_node,
         ),
     )
@@ -84,7 +90,12 @@ pub fn move_owner(
         take actions,
     ) = fleet_kernel.move_kernel.step(
         state,
-        RequestMove(member.node, member.incarnation, state.known_head.pair.epoch + 1, 0),
+        RequestMove(
+            member.node,
+            member.incarnation,
+            fleet_resources.numbers.OrderGeneration(n: state.known_head.pair.epoch + 1),
+            0,
+        ),
     )
     for action in actions {
         if let EmitOutbox(entry) = action {

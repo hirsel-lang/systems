@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/payment_ledger_place",
     version: "1.0.1",
-    min_hirsel: "0.5.2",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [
         ("place.hirsel", "main"),
@@ -26,10 +26,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/coordination",
                 major: 1,
-                root: "sha256:a39b014c1c6e44c4faac09f8f18f6e7e9cdd770c657ae5c343baaeeb15fde4b0",
+                root: "sha256:3cab8bc3c48dfbd6bad62eb43ca16386f1466591b10bcf0d3d1235f41bb1729d",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "80dc82c239c558f3584212bc6037ff2818bc9e33",
+                    rev: "8c1e040b8bc87025d4d9c1d633ab1df51416f86f",
                     dir: Some("coordination"),
                 ),
                 authority: [Dir, Net, Clock, Tasks, Secret, Telemetry],
@@ -40,10 +40,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/effect",
                 major: 1,
-                root: "sha256:72f4409daa76f036c82f4d515e9b9716ed394db68b140630ac707b924500142f",
+                root: "sha256:47f83308580c3f08c014807fe121158e5a978451d0537f1ccc8fa64cb3768f9a",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "80dc82c239c558f3584212bc6037ff2818bc9e33",
+                    rev: "8c1e040b8bc87025d4d9c1d633ab1df51416f86f",
                     dir: Some("effect"),
                 ),
                 authority: [Dir, Net, Clock, Secret],
@@ -54,16 +54,24 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/inbox",
                 major: 1,
-                root: "sha256:e34be03023e1d54a571dd4a1ac5a8ab58b352bdff1d81275ff1812b5d94c4d46",
+                root: "sha256:b08b8f7d9b431174ed1674f8b9e58492e12b3729abaeaab176d855309d01cd38",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/durable",
-                    rev: "80dc82c239c558f3584212bc6037ff2818bc9e33",
+                    rev: "8c1e040b8bc87025d4d9c1d633ab1df51416f86f",
                     dir: Some("inbox"),
                 ),
                 authority: [Dir, Net, Clock],
             ),
         ),
-        ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),
+        (
+            "place_common",
+            Path(
+                package: "hirsel.ai/systems_place_common",
+                major: 1,
+                path: "../place-common",
+                authority: [Dir, Net, Clock, Random, Places, Telemetry, Tasks, Stderr],
+            ),
+        ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
